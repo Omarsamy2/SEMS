@@ -1,14 +1,15 @@
 {
   "name": "sems-dashboard",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
     "server": "node server/index.js",
-    "check-server": "node --check server/index.js"
+    "check-server": "node --check server/index.js",
+    "test": "node --test"
   },
   "dependencies": {
     "react": "^19.1.0",

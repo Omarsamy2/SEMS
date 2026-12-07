@@ -22,8 +22,12 @@
 // ---------------- WIFI CONFIGURATION -----------------
 // Leave SSID empty to operate without WiFi.
 
-const char* WIFI_SSID = "SamY_WanaS";
-const char* WIFI_PASSWORD = "3178279997";
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+const char* WIFI_SSID = "";
+const char* WIFI_PASSWORD = "";
+#endif
 
 WebServer server(80);
 

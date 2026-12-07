@@ -4,8 +4,27 @@ export const initialLoads = [
   { id: 2, name: 'Load 2', priority: 2, enabled: true, voltage: 12, current: 1.2, watts: 14.4 },
   { id: 3, name: 'Load 3', priority: 3, enabled: true, voltage: 12, current: 0.5, watts: 6.0 },
 ];
-export const sumPower = loads => loads.reduce((sum, load) => sum + (load.enabled ? load.watts : 0), 0);
+export const sumPower = loads => loads.reduce((sum, load) => sum + (load.online===false ? 0 : (load.watts ?? 0)), 0);
 export function normalizeTelemetry(payload) {
+  if (payload && Array.isArray(payload.sensors)) {
+    const addresses=['0x40','0x41','0x44'];
+    if(payload.sensors.length!==3||!Number.isFinite(payload.power_budget_w)||payload.power_budget_w<=0)return null;
+    const loads=addresses.map((address,i)=>{
+      const s=payload.sensors.find(x=>x?.address?.toLowerCase()===address);
+      if(!s||typeof s.online!=='boolean')return null;
+      if(s.online && (![s.voltage_v,s.current_a,s.power_w].every(Number.isFinite)||s.voltage_v<0||s.power_w<0))return null;
+      return {id:i+1,name:s.name||'Channel '+(i+1),address,online:s.online,
+        enabled:typeof s.enabled==='boolean'?s.enabled:i===0&&typeof payload.fan_on==='boolean'?payload.fan_on:null,
+        priority:Number.isInteger(s.priority)?s.priority:i+1,locked:s.locked===true,
+        fault:s.fault||null,shed:s.shed===true,controlled:typeof s.enabled==='boolean'||i===0,
+        voltage:s.online?s.voltage_v:null,current:s.online?s.current_a:null,watts:s.online?s.power_w:null,
+        energyWh:s.energy_wh??null,maxCurrent:s.max_current_a??null};
+    });
+    if(loads.some(x=>!x))return null;
+    return {loads,limit:payload.power_budget_w,mode:payload.mode,firmware:payload.firmware,
+      onlineCount:loads.filter(l=>l.online).length,sensorFault:loads.some(l=>!l.online)||payload.sensor_fault===true,
+      uptime:payload.uptime_ms,sheddingEvents:payload.load_shedding_events};
+  }
   if (!payload || payload.type !== 'telemetry' || !Array.isArray(payload.loads) || payload.loads.length !== 3) return null;
   const ids = new Set();
   const loads = payload.loads.map((input) => {

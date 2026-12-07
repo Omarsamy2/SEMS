@@ -1,30 +1,38 @@
-# SEMS Dashboard v0.3 — Persistent Event and Reading History
+# SEMS Dashboard v0.5 — Three-channel DC prototype
 
-Requirements: **Node.js 22.13+** (recommended Node.js 24 LTS), npm.
-
-## Run locally (two terminals)
-
-Terminal 1 (SQLite database backend):
-```bash
+## Run
+Requires Node.js 22.13+ (24 LTS recommended).
+```sh
+npm install
 npm run server
 ```
-Terminal 2 (React dashboard):
-```bash
-npm install
-npm run dev
+Second terminal: `npm run dev`. Open http://127.0.0.1:5173.
+
+SQLite at data/sems.db retains settings, per-channel readings, events and estimated energy. Back up the database before upgrading. Simulation and hardware settings/energy are separate.
+
+## Firmware
+- Original single-MOSFET firmware: embedded/SEMS_TESTING_V0_5/SEMS_TESTING_V0_5.ino.
+- New three-load firmware: embedded/SEMS_3_LOAD_V0_5/SEMS_3_LOAD_V0_5.ino.
+- Both require a local (ignored) secrets.h next to the sketch for Wi-Fi:
+```cpp
+const char* WIFI_SSID = "your-network";
+const char* WIFI_PASSWORD = "your-new-password";
 ```
+No credentials should be committed. Rotate any previously exposed password.
 
-Open the Vite URL (typically http://127.0.0.1:5173). Keep **both terminals running**.
+New sketch: GPIO8 SDA, GPIO9 SCL; INA260 0x40,0x41,0x44; proposed MOSFET GPIO4,5,6 respectively. Verify GPIO availability, sensor/load mapping, DC supply, logic-level FET ratings, external gate pulldowns, inductive-load flyback protection and independent fusing before powering. All outputs start OFF. Do not use this breadboard prototype with mains AC.
 
-The first backend launch creates **data/sems.db** automatically. Simulation now saves load events and all three load readings every ~2 seconds. The Events and History pages read from the database. Closing/reopening the browser does not delete history.
+In Arduino IDE select ESP32S3 Dev Module, upload and open Serial Monitor (115200, newline). Use SCAN and READ. Enter printed http://<private-IP>/api/telemetry under Dashboard Settings > ESP32 Wi-Fi and Save. Both laptop and ESP32 must be on the same reachable network. The backend proxies GET telemetry (private IPv4, port 80). Old WebSocket mode still accepts legacy telemetry.
 
-Test backend: http://127.0.0.1:3001/api/health or `curl http://127.0.0.1:3001/api/events`.
+## Three-load serial commands
+- LOAD 1 ON / LOAD 1 OFF (repeat with IDs 2,3)
+- PRIORITY 1 1 (1 highest, 3 lowest)
+- LOCK 1 ON / LOCK 1 OFF (only protects against ordinary budget shedding)
+- CURRENT 1 0.20 (individual software threshold; provisional firmware maximum 0.25 A)
+- EXPECT 1 0.30 (measured incremental startup-aware watts required for restoration)
+- BUDGET 0.70 (0.1–10 W)
+- AUTO / MANUAL / STOP / CLEAR 1 / READ
+AUTO manages only requested loads. Sustained over-budget for 3 s sheds one unlocked lowest-priority load; further shedding requires another sustained interval. Restoration requires at least 10 s off and sufficient configured headroom. Sensor loss stops all loads; overcurrent trips individual channels regardless of lock; CLEAR n does not turn a load on. STOP always shuts all loads off. No thermal sensor or hardware-certified protection is implemented.
 
-To inspect database use **DB Browser for SQLite** (https://sqlitebrowser.org/) on `data/sems.db` **after stopping the backend**. Back up the database before changing records. SQLite may also use `-wal` and `-shm` files while running.
-
-## Notes
-- SQLite persists on the **laptop running the backend**, not on the ESP32.
-- The React site proxies `/api` to localhost:3001 in development. The API binds to loopback; it is **not accessible from other devices**.
-- Settings and automatic restoration logic are not persisted/implemented yet.
-- Hardware mode receives WebSocket measurements in browser and forwards them to the local backend; no firmware is included. Avoid publishing an unprotected backend on a network.
-- This is a prototype, not an electrical protection or safety mechanism.
+## Limitations
+Dashboard hardware controls are read-only; serial commands remain authoritative. No unauthenticated network switching. Firmware settings reset on reboot. Software current and power limits do not replace fuses or a properly rated current-limited supply. Firmware and UI require build/bench testing. Energy totals are estimates from observed samples; missing sensor readings are excluded. This is a DC prototype, not an AC installation or certified protective device.

@@ -1,3 +1,4 @@
+import { defaultConfig, validateConfig } from '../src/services/config.js';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -26,12 +27,19 @@ CREATE TABLE IF NOT EXISTS power_readings (
   power_w REAL NOT NULL,
   enabled INTEGER NOT NULL CHECK(enabled IN (0,1))
 );
+CREATE TABLE IF NOT EXISTS dashboard_settings (source TEXT PRIMARY KEY, config_json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS energy_totals (source TEXT NOT NULL, load_id INTEGER NOT NULL, wh REAL NOT NULL DEFAULT 0, last_ts INTEGER, last_watts REAL, PRIMARY KEY(source,load_id));
 CREATE INDEX IF NOT EXISTS events_recent ON load_events(timestamp_ms DESC);
 CREATE INDEX IF NOT EXISTS readings_recent ON power_readings(timestamp_ms DESC);`);
 const insertEvent = db.prepare('INSERT INTO load_events(timestamp_ms,source,load_id,message) VALUES(?,?,?,?)');
 const insertReading = db.prepare('INSERT INTO power_readings(timestamp_ms,source,load_id,voltage_v,current_a,power_w,enabled) VALUES(?,?,?,?,?,?,?)');
 const eventsQuery = db.prepare('SELECT id,timestamp_ms AS ts,source,load_id AS loadId,message FROM load_events ORDER BY id DESC LIMIT ?');
 const readingsQuery = db.prepare('SELECT id,timestamp_ms AS ts,source,load_id AS loadId,voltage_v AS voltage,current_a AS current,power_w AS watts,enabled FROM power_readings ORDER BY id DESC LIMIT ?');
+const readConfig=db.prepare('SELECT config_json FROM dashboard_settings WHERE source=?');
+const saveConfig=db.prepare('INSERT INTO dashboard_settings VALUES(?,?) ON CONFLICT(source) DO UPDATE SET config_json=excluded.config_json');
+const readEnergy=db.prepare('SELECT load_id AS id, wh FROM energy_totals WHERE source=? ORDER BY load_id');
+const prevEnergy=db.prepare('SELECT * FROM energy_totals WHERE source=? AND load_id=?');
+const upsertEnergy=db.prepare('INSERT INTO energy_totals VALUES(?,?,?,?,?) ON CONFLICT(source,load_id) DO UPDATE SET wh=excluded.wh,last_ts=excluded.last_ts,last_watts=excluded.last_watts');
 const PORT=Number(process.env.SEMS_API_PORT || 3001);
 function send(res,status,data){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));}
 function validNum(n,max=10000){return typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=max;}
@@ -39,18 +47,27 @@ function boundedLimit(url){const n=Number(url.searchParams.get('limit')||100);re
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   if(req.method==='GET'&&url.pathname==='/api/health')return send(res,200,{ok:true,database:'SQLite',storage:'data/sems.db'});
+  const selectedSource=url.searchParams.get('source')||'simulation';
+  if(['/api/config','/api/energy'].includes(url.pathname)&&!['simulation','hardware'].includes(selectedSource))return send(res,400,{error:'Invalid source'});
+  if(req.method==='GET'&&url.pathname==='/api/config')return send(res,200,{config:JSON.parse(readConfig.get(selectedSource)?.config_json||JSON.stringify(defaultConfig(selectedSource)))});
+  if(req.method==='GET'&&url.pathname==='/api/energy')return send(res,200,{loads:readEnergy.all(selectedSource)});
   if(req.method==='GET'&&url.pathname==='/api/events'){
     const limit=boundedLimit(url);return limit?send(res,200,{events:eventsQuery.all(limit)}):send(res,400,{error:'limit must be 1–1000'});
   }
   if(req.method==='GET'&&url.pathname==='/api/readings'){
     const limit=boundedLimit(url);return limit?send(res,200,{readings:readingsQuery.all(limit)}):send(res,400,{error:'limit must be 1–1000'});
   }
-  if(req.method!=='POST'||!['/api/events','/api/readings'].includes(url.pathname))return send(res,404,{error:'Not found'});
+  if(req.method!=='POST'||!['/api/events','/api/readings','/api/config'].includes(url.pathname))return send(res,404,{error:'Not found'});
   let text='';
   try {for await(const chunk of req){text+=chunk;if(text.length>65536)return send(res,413,{error:'Request too large'});}}
   catch{return send(res,400,{error:'Could not read body'});}
   let input;try{input=JSON.parse(text)}catch{return send(res,400,{error:'Invalid JSON'});}
   const ts=Date.now();
+  if(url.pathname==='/api/config'){
+    if(!validateConfig(input))return send(res,400,{error:'Invalid configuration'});
+    saveConfig.run(selectedSource,JSON.stringify(input));
+    return send(res,200,{config:input});
+  }
   if(url.pathname==='/api/events'){
     const {message,source,loadId=null}=input||{};
     if(typeof message!=='string'||!message.trim()||message.length>300||!['simulation','hardware','system'].includes(source)||!(loadId===null||Number.isInteger(loadId)&&loadId>=1&&loadId<=3))return send(res,400,{error:'Invalid event'});
@@ -59,7 +76,12 @@ const server=http.createServer(async(req,res)=>{
   const {loads,source}=input||{};
   if(!['simulation','hardware'].includes(source)||!Array.isArray(loads)||loads.length!==3||new Set(loads.map(l=>l.id)).size!==3||loads.some(l=>!Number.isInteger(l.id)||l.id<1||l.id>3||typeof l.enabled!=='boolean'||!validNum(l.voltage,100)||!validNum(l.current,100)||!validNum(l.watts,10000)))return send(res,400,{error:'Expected three valid load readings'});
   db.exec('BEGIN');
-  try {for(const load of loads)insertReading.run(ts,source,load.id,load.voltage,load.current,load.watts,Number(load.enabled));db.exec('COMMIT');}
+  try {for(const load of loads){
+    insertReading.run(ts,source,load.id,load.voltage,load.current,load.watts,Number(load.enabled));
+    const old=prevEnergy.get(source,load.id), dt=old?ts-old.last_ts:0;
+    const wh=(old?.wh||0)+(dt>0&&dt<=10000?(old.last_watts+load.watts)*0.5*dt/3600000:0);
+    upsertEnergy.run(source,load.id,wh,ts,load.watts);
+  }db.exec('COMMIT');}
   catch(error){db.exec('ROLLBACK');return send(res,500,{error:'Database write failed'});}
   return send(res,201,{ts,rows:3});
 });

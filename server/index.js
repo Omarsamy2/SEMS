@@ -44,12 +44,31 @@ const PORT=Number(process.env.SEMS_API_PORT || 3001);
 function send(res,status,data){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));}
 function validNum(n,max=10000){return typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=max;}
 function boundedLimit(url){const n=Number(url.searchParams.get('limit')||100);return Number.isInteger(n)&&n>=1&&n<=1000?n:null;}
+// Only the configured private IPv4 controller, fixed port/path, no redirects.
+function telemetryUrl(value){
+  const u=new URL(value);
+  const a=u.hostname.split('.').map(Number);
+  if(u.protocol!=='http:'||u.username||u.password||u.port&&u.port!=='80'||u.pathname!=='/api/telemetry'||u.search||u.hash||
+    a.length!==4||a.some(n=>!Number.isInteger(n)||n<0||n>255)||
+    !(a[0]===10||a[0]===192&&a[1]===168||a[0]===172&&a[1]>=16&&a[1]<=31))throw new Error('Use a private IPv4 ESP32 telemetry URL');
+  return u;
+}
 const server=http.createServer(async(req,res)=>{
   const url=new URL(req.url,'http://localhost');
   if(req.method==='GET'&&url.pathname==='/api/health')return send(res,200,{ok:true,database:'SQLite',storage:'data/sems.db'});
   const selectedSource=url.searchParams.get('source')||'simulation';
   if(['/api/config','/api/energy'].includes(url.pathname)&&!['simulation','hardware'].includes(selectedSource))return send(res,400,{error:'Invalid source'});
   if(req.method==='GET'&&url.pathname==='/api/config')return send(res,200,{config:JSON.parse(readConfig.get(selectedSource)?.config_json||JSON.stringify(defaultConfig(selectedSource)))});
+  if(req.method==='GET'&&url.pathname==='/api/controller/telemetry'){
+    try{
+      const config=JSON.parse(readConfig.get('hardware')?.config_json||JSON.stringify(defaultConfig('hardware')));
+      const response=await fetch(telemetryUrl(config.socketUrl),{signal:AbortSignal.timeout(2500),redirect:'error'});
+      if(!response.ok)throw new Error('Controller HTTP error');
+      const raw=await response.text();
+      if(raw.length>20000)throw new Error('Invalid telemetry size');
+      return send(res,200,JSON.parse(raw));
+    }catch{return send(res,503,{error:'ESP32 unavailable; check IP and Wi-Fi'});}
+  }
   if(req.method==='GET'&&url.pathname==='/api/energy')return send(res,200,{loads:readEnergy.all(selectedSource)});
   if(req.method==='GET'&&url.pathname==='/api/events'){
     const limit=boundedLimit(url);return limit?send(res,200,{events:eventsQuery.all(limit)}):send(res,400,{error:'limit must be 1–1000'});
@@ -74,11 +93,14 @@ const server=http.createServer(async(req,res)=>{
     const result=insertEvent.run(ts,source,loadId,message.trim());return send(res,201,{id:Number(result.lastInsertRowid),ts});
   }
   const {loads,source}=input||{};
-  if(!['simulation','hardware'].includes(source)||!Array.isArray(loads)||loads.length!==3||new Set(loads.map(l=>l.id)).size!==3||loads.some(l=>!Number.isInteger(l.id)||l.id<1||l.id>3||typeof l.enabled!=='boolean'||!validNum(l.voltage,100)||!validNum(l.current,100)||!validNum(l.watts,10000)))return send(res,400,{error:'Expected three valid load readings'});
+  if(!['simulation','hardware'].includes(source)||!Array.isArray(loads)||loads.length!==3||new Set(loads.map(l=>l?.id)).size!==3||loads.some(l=>!l||!Number.isInteger(l.id)||l.id<1||l.id>3||!(source==='hardware'&&l.online===false)&&(!(typeof l.enabled==='boolean'||source==='hardware'&&l.enabled===null)||!validNum(l.voltage,100)||!(typeof l.current==='number'&&Number.isFinite(l.current)&&Math.abs(l.current)<=100)||!validNum(l.watts,10000))))return send(res,400,{error:'Expected three valid load readings'});
   db.exec('BEGIN');
   try {for(const load of loads){
-    insertReading.run(ts,source,load.id,load.voltage,load.current,load.watts,Number(load.enabled));
-    const old=prevEnergy.get(source,load.id), dt=old?ts-old.last_ts:0;
+    const old=prevEnergy.get(source,load.id);
+    if(load.online===false){upsertEnergy.run(source,load.id,old?.wh||0,null,null);continue;}
+    // Legacy schema cannot encode unknown relay state: - do not persist fictitious on/off.
+    if(typeof load.enabled==='boolean')insertReading.run(ts,source,load.id,load.voltage,load.current,load.watts,Number(load.enabled));
+    const dt=old?.last_ts!=null?ts-old.last_ts:0;
     const wh=(old?.wh||0)+(dt>0&&dt<=10000?(old.last_watts+load.watts)*0.5*dt/3600000:0);
     upsertEnergy.run(source,load.id,wh,ts,load.watts);
   }db.exec('COMMIT');}

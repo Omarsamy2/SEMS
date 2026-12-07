@@ -9,3 +9,7 @@ export const getEvents = async () => (await request('/api/events?limit=500')).ev
 export const getReadings = async () => (await request('/api/readings?limit=500')).readings;
 export const postEvent = value => post('/api/events', value);
 export const postReadings = value => post('/api/readings', value);
+
+export const getConfig = async source => (await request('/api/config?source='+encodeURIComponent(source))).config;
+export const saveConfig = async (source,value) => (await post('/api/config?source='+encodeURIComponent(source),value)).config;
+export const getEnergy = async source => (await request('/api/energy?source='+encodeURIComponent(source))).loads;

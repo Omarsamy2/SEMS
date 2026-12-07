@@ -174,3 +174,6 @@ vite.config.ts.timestamp-*
 # Temporary files
 *.tmp
 *.temp
+
+# Local embedded Wi-Fi credentials
+**/secrets.h

@@ -10,7 +10,7 @@ const char* WIFI_SSID = "";
 const char* WIFI_PASSWORD = "";
 #endif
 
-// SEMS v0.9: confirmed GPIO4/5/6 wiring. Low-voltage DC prototype only.
+// SEMS v0.10: confirmed GPIO4/5/6 wiring. Low-voltage DC prototype only.
 #ifndef SEMS_CONTROL_TOKEN
 #define SEMS_CONTROL_TOKEN ""
 #endif
@@ -19,7 +19,7 @@ const char* WIFI_PASSWORD = "";
 #endif
 // Active-high logic-level MOSFET gates; external pulldowns required.
 constexpr int SDA_PIN=8,SCL_PIN=9;
-constexpr uint32_t SAMPLE_MS=500, OVERLOAD_MS=3000, OFF_MS=10000;
+constexpr uint32_t SAMPLE_MS=100, OVERLOAD_MS=3000, OFF_MS=10000;
 constexpr float HARD_MAX_A=5.0f; // maximum configured channel rating
 constexpr float BENCH_MAX_A=0.25f; // independent provisional prototype software trip; not a fuse
 float budget=0.70f, rate=0.15f;
@@ -29,11 +29,19 @@ constexpr uint32_t REPORT_MS=1000, DISCONNECT_MS=3000, TEST_MS=5000;
 bool automatic=false, allOnline=false, over=false, serverStarted=false;
 uint32_t overSince=0, sampleAt=0, wifiAt=0, events=0;
 float total=0;
+// 5 V bench supply must be measurable upstream of the switches even when OFF.
+constexpr float SUPPLY_MIN_V=4.0f, SUPPLY_MAX_V=5.5f;
+constexpr uint32_t SUPPLY_STABLE_MS=1000, MAX_SAMPLE_GAP_MS=1000;
+bool supplyReady=false,supplyQualifying=false;
+uint32_t supplyGoodSince=0,powerInterruptions=0;
+const char* supplyState="checking";
+const char* restartReason="startup";
 WebServer server(80);
 struct Channel {
   uint8_t address,pin,priority;
   const char* name;
   bool enabled=false, online=false, locked=false, shed=false, wanted=false, previousValid=false;
+  bool manualRestart=true;
   const char* fault="";
   float voltage=0,current=0,power=0,previousPower=0,peak=0;
   float limit=HARD_MAX_A, expected=0, wattLimit=0, voltageMin=0, voltageMax=0;
@@ -122,13 +130,24 @@ void stopAll(){
   automatic=false;over=false;
   for(auto &c:channels){output(c,false);c.wanted=false;c.shed=false;}
 }
+// Cancel even previously shed or locked loads: power recovery is never a restore request.
+void inhibitForSupply(const char* reason){
+  bool hadRequest=false;for(auto &c:channels)hadRequest|=c.enabled||c.wanted||c.shed;
+  if(supplyReady||hadRequest){powerInterruptions++;restartReason=reason;Serial.printf("POWER INTERLOCK: %s; all loads OFF; manual restart required\n",reason);}
+  supplyReady=false;supplyQualifying=false;stopAll();
+  for(auto &c:channels){c.manualRestart=true;invalidateProfile(c);}
+}
 void sample(){
   uint32_t now=millis(),dt=now-sampleAt;
   bool integrate=sampleAt!=0&&dt<=2000;
+  bool staleGap=sampleAt!=0&&dt>MAX_SAMPLE_GAP_MS;
   sampleAt=now;allOnline=true;total=0;
+  bool busGood=true;
+  if(staleGap)inhibitForSupply("sampling_gap");
   for(auto &c:channels){
     c.online=readChannel(c);
-    if(!c.online){allOnline=false;c.previousValid=false;trip(c,"sensor_offline");continue;}
+    if(!c.online){allOnline=false;busGood=false;c.previousValid=false;trip(c,"sensor_offline");inhibitForSupply("sensor_unavailable");continue;}
+    if(c.voltage<SUPPLY_MIN_V||c.voltage>SUPPLY_MAX_V){busGood=false;inhibitForSupply("supply_out_of_range");}
     if(integrate&&c.previousValid)c.wh+=(c.previousPower+c.power)*0.5*dt/3600000.0;
     c.previousPower=c.power;c.previousValid=true;c.peak=fmaxf(c.peak,c.power);total+=c.power;
     if(fabsf(c.current)>c.limit)trip(c,"overcurrent");
@@ -145,13 +164,20 @@ void sample(){
     if(c.testing&&(int32_t)(now-c.testUntil)>=0){output(c,false);c.wanted=false;c.shed=false;}
   }
   // Stop every output if aggregate consumption is unknown. Require deliberate rearm.
-  if(!allOnline){stopAll();for(auto &c:channels)invalidateProfile(c);}
+  if(!allOnline||!busGood){
+    supplyState=!allOnline?"sensor_unavailable":"voltage_out_of_range";
+    inhibitForSupply(!allOnline?"sensor_unavailable":"supply_out_of_range");
+  }else{
+    if(!supplyQualifying){supplyQualifying=true;supplyGoodSince=now;}
+    if(now-supplyGoodSince>=SUPPLY_STABLE_MS)supplyReady=true;
+    supplyState=supplyReady?"ready":"stabilizing";
+  }
 }
 bool canEnable(Channel &c){
-  return allOnline&&c.online&&!c.fault[0]&&fabsf(c.current)<=fminf(c.limit,BENCH_MAX_A)&&(c.wattLimit==0||c.power<=c.wattLimit);
+  return supplyReady&&allOnline&&c.online&&!c.fault[0]&&fabsf(c.current)<=fminf(c.limit,BENCH_MAX_A)&&(c.wattLimit==0||c.power<=c.wattLimit);
 }
 void manage(){
-  if(!automatic||!allOnline){over=false;return;}
+  if(!automatic||!allOnline||!supplyReady){over=false;return;}
   uint32_t now=millis();
   if(total>budget){
     if(!over){over=true;overSince=now;}
@@ -164,19 +190,20 @@ void manage(){
   }
   over=false;
   Channel* candidate=nullptr;
-  for(auto &c:channels)if(c.shed&&c.wanted&&canEnable(c)&&(!c.profileAuto||c.profileValid)&&fmaxf(c.expected,c.lastOnPower*1.2f)>0&&
+  for(auto &c:channels)if(c.shed&&c.wanted&&!c.manualRestart&&canEnable(c)&&(!c.profileAuto||c.profileValid)&&fmaxf(c.expected,c.lastOnPower*1.2f)>0&&
      now-c.changed>=OFF_MS&&total<=fmaxf(0,budget-0.10f)&&total+fmaxf(c.expected,c.lastOnPower*1.2f)<=budget-0.02f&&
      (!candidate||c.priority<candidate->priority))candidate=&c;
   if(candidate){output(*candidate,true);candidate->shed=false;}
 }
 String jsonBool(bool v){return v?"true":"false";}
 String json(){
-  String s="{\"firmware\":\"0.9-3load\",\"uptime_ms\":"+String(millis());
+  String s="{\"firmware\":\"0.10-3load\",\"uptime_ms\":"+String(millis());
   s+=",\"control_enabled\":"+jsonBool(strlen(SEMS_CONTROL_TOKEN)>=24)+",\"tariff\":"+String(rate,4);
   double wh=0;for(auto &c:channels)wh+=c.wh;
   s+=",\"energy_wh\":"+String(wh,6)+",\"energy_kwh\":"+String(wh/1000.0,9)+",\"energy_cost\":"+String(wh/1000.0*rate,8);
   s+=",\"mode\":\""+String(automatic?"AUTO":"MANUAL")+"\",\"power_budget_w\":"+String(budget,3);
   s+=",\"sensor_fault\":"+jsonBool(!allOnline)+",\"total_power_w\":"+(allOnline?String(total,3):String("null"));
+  s+=",\"supply_ready\":"+jsonBool(supplyReady)+",\"supply_state\":\""+String(supplyState)+"\",\"restart_reason\":\""+String(restartReason)+"\",\"power_interruptions\":"+String(powerInterruptions);
   s+=",\"load_shedding_events\":"+String(events)+",\"sensors\":[";
   for(int i=0;i<3;i++){
     Channel &c=channels[i];if(i)s+=",";
@@ -187,6 +214,7 @@ String json(){
     s+=",\"load_disconnected\":"+jsonBool(c.disconnected)+",\"energy_kwh\":"+String(c.wh/1000.0,9)+",\"energy_cost\":"+String(c.wh/1000.0*rate,8);
     s+=",\"fault\":\""+String(c.fault)+"\",\"max_current_a\":"+String(c.limit,3);
     s+=",\"bench_current_ceiling_a\":"+String(BENCH_MAX_A,3)+",\"effective_current_limit_a\":"+String(fminf(c.limit,BENCH_MAX_A),3);
+    s+=",\"manual_restart_required\":"+jsonBool(c.manualRestart);
     s+=",\"requested\":"+jsonBool(c.wanted)+",\"max_power_w\":"+String(c.wattLimit,3);
     s+=",\"profile_auto\":"+jsonBool(c.profileAuto)+",\"profile_valid\":"+jsonBool(c.profileValid);
     s+=",\"profile_kind\":\""+String(c.profile)+"\",\"profile_status\":\""+String(c.fault[0]?"fault":!c.profileAuto?"manual":!c.enabled?(c.profileValid?"last_known":"off_unverified"):c.profileValid?"learned":"learning")+"\"";
@@ -219,7 +247,7 @@ bool command(String line){
   if(line=="STOP"){stream=false;stopAll();Serial.println("All outputs OFF");return true;}
   if(line=="READ"||line=="JSON"||line=="STATUS"){Serial.println(json());return true;}
   if(line=="SCAN"){sample();Serial.println(json());return true;}
-  if(line=="AUTO"){sample();automatic=allOnline;Serial.println(automatic?"AUTO enabled; only requested loads eligible":"Sensor fault");return automatic;}
+  if(line=="AUTO"){sample();automatic=allOnline&&supplyReady;Serial.println(automatic?"AUTO enabled; only requested loads eligible":"Supply not ready or sensor fault");return automatic;}
   if(line=="MANUAL"){automatic=false;over=false;for(auto &c:channels)c.shed=false;Serial.println("MANUAL");return true;}
   if(line.startsWith("BUDGET ")){float v;if(number(line.substring(7),v)&&v>=0.10f&&v<=10.0f){budget=v;over=false;Serial.println("OK");return true;}}
   if(line.startsWith("RATE ")){float v;if(number(line.substring(5),v)&&v>=0&&v<=10){rate=v;Serial.println("OK");return true;}}
@@ -232,9 +260,9 @@ bool command(String line){
       Channel &c=channels[idText.toInt()-1];String arg=second<0?"":line.substring(second+1);
       float value;
       if(op=="LOAD"&&arg=="OFF"){output(c,false);c.wanted=false;c.shed=false;Serial.println("OK");return true;}
-      if(op=="TEST"&&arg==""){sample();if(!automatic&&!c.enabled&&canEnable(c)){invalidateProfile(c);c.wanted=false;c.shed=false;output(c,true);c.testing=true;c.testUntil=millis()+TEST_MS;Serial.println("OK; 5 second test");return true;}}
-      if(op=="LOAD"&&arg=="ON"){sample();if(canEnable(c)){
-        if(!c.enabled)invalidateProfile(c);c.testing=false;c.wanted=true;c.shed=false;output(c,true);Serial.println("OK");return true;}}
+      if(op=="TEST"&&arg==""){sample();if(!supplyReady){Serial.println("Rejected: supply not ready");return false;}if(!automatic&&!c.enabled&&canEnable(c)){invalidateProfile(c);c.wanted=false;c.shed=false;output(c,true);c.testing=true;c.testUntil=millis()+TEST_MS;Serial.println("OK; 5 second test");return true;}}
+      if(op=="LOAD"&&arg=="ON"){sample();if(!supplyReady){Serial.println("Rejected: supply not ready; check unswitched bus voltage");return false;}if(canEnable(c)){
+        if(!c.enabled)invalidateProfile(c);c.testing=false;c.manualRestart=false;c.wanted=true;c.shed=false;output(c,true);Serial.println("OK");return true;}}
       if(op=="CLEAR"&&arg==""){sample();if(allOnline&&c.online&&!c.enabled&&fabsf(c.current)<=0.005f&&(c.wattLimit==0||c.power<=c.wattLimit)){c.fault="";c.faultMeasured=false;Serial.println("OK; load remains OFF");return true;}}
       if(op=="LOCK"&&(arg=="ON"||arg=="OFF")){c.locked=arg=="ON";Serial.println("OK");return true;}
       if(op=="PRIORITY"&&(arg=="1"||arg=="2"||arg=="3")){c.priority=arg.toInt();Serial.println("OK");return true;}
@@ -266,7 +294,7 @@ void setup(){
     WiFi.mode(WIFI_AP);apMode=WiFi.softAP("SEMS-Prototype",SEMS_AP_PASSWORD);
     if(apMode){server.begin();serverStarted=true;Serial.print("http://");Serial.print(WiFi.softAPIP());Serial.println("/api/telemetry");}
   }
-  Serial.println("SEMS 3-load prototype ready; all MOSFETs OFF. READ for telemetry.");
+  Serial.println("SEMS v0.10 ready; all MOSFETs OFF. Supply must qualify; explicit LOAD ON required. READ for telemetry.");
 }
 void loop(){
   static String buffer;static bool overflow=false;

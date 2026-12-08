@@ -54,3 +54,11 @@ test('learned profile is distinct from configured protection and model identity'
   const l=normalizeTelemetry(p).loads[1];assert.equal(l.profileAuto,true);assert.equal(l.profileKind,'aml7361_like');assert.equal(l.profilePower,.30);assert.equal(l.expectedWatts,.36);assert.equal(l.maxCurrent,5);assert.equal(l.benchCurrent,.25);
   assert.equal(normalizeTelemetry(packet()).loads[0].profileAuto,null);
 });
+
+test('power interlock telemetry and manual restart are distinct from faults and shedding',()=>{
+  const p=packet();Object.assign(p,{firmware:'0.10-3load',supply_ready:false,supply_state:'voltage_out_of_range',restart_reason:'supply_out_of_range',power_interruptions:1});
+  p.sensors.forEach(s=>Object.assign(s,{enabled:false,requested:false,shed:false,manual_restart_required:true}));
+  const n=normalizeTelemetry(p);assert.equal(n.supplyReady,false);assert.equal(n.supplyState,'voltage_out_of_range');assert.equal(n.powerInterruptions,1);assert.ok(n.loads.every(l=>l.manualRestart&&!l.enabled&&!l.requested&&!l.shed));
+  p.supply_ready=true;p.supply_state='ready';assert.ok(normalizeTelemetry(p).loads.every(l=>l.manualRestart&&!l.enabled));
+  assert.equal(normalizeTelemetry(packet()).supplyReady,null);
+});

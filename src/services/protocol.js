@@ -18,12 +18,12 @@ export function normalizeTelemetry(payload) {
         priority:Number.isInteger(s.priority)?s.priority:i+1,locked:s.locked===true,
         fault:s.fault||null,shed:s.shed===true,controlled:typeof s.enabled==='boolean'||i===0,
         voltage:s.online?s.voltage_v:null,current:s.online?s.current_a:null,watts:s.online?s.power_w:null,
-        energyWh:s.energy_wh??null,maxCurrent:s.max_current_a??null};
+        energyWh:s.energy_wh??null,maxCurrent:s.max_current_a??null,gpio:s.gpio??null,expectedWatts:s.expected_w??null,disconnected:s.load_disconnected===true};
     });
     if(loads.some(x=>!x))return null;
     return {loads,limit:payload.power_budget_w,mode:payload.mode,firmware:payload.firmware,
       onlineCount:loads.filter(l=>l.online).length,sensorFault:loads.some(l=>!l.online)||payload.sensor_fault===true,
-      uptime:payload.uptime_ms,sheddingEvents:payload.load_shedding_events};
+      uptime:payload.uptime_ms,sheddingEvents:payload.load_shedding_events,controlEnabled:payload.control_enabled===true};
   }
   if (!payload || payload.type !== 'telemetry' || !Array.isArray(payload.loads) || payload.loads.length !== 3) return null;
   const ids = new Set();

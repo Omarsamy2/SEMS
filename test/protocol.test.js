@@ -24,3 +24,14 @@ test('overcurrent overrides lock',()=>{
   const l={id:1,name:'Test',priority:1,voltage:5,current:0,watts:0,enabled:true,locked:true,ratedWatts:10,maxCurrent:.25};
   assert.equal(generateSimulation([l],20).loads[0].enabled,false);
 });
+
+import { validControllerCommand } from '../src/services/commands.js';
+test('control command allowlist and bench limit',()=>{
+  for(const c of ['LOAD 1 ON','LOAD 3 OFF','LOCK 2 ON','PRIORITY 3 1','CURRENT 1 0.25','EXPECT 2 0','BUDGET 0.7','STOP','AUTO','MANUAL','CLEAR 2'])assert.equal(validControllerCommand(c),true,c);
+  for(const c of ['LOAD 4 ON','CURRENT 1 5','LOAD 1 ON\nSTOP','BUDGET 0','RATE NaN','TEST 1','LOAD 1 ON '])assert.equal(validControllerCommand(c),false,c);
+});
+test('new telemetry carries GPIO, control and disconnection advisory',()=>{
+  const p=packet();p.control_enabled=true;p.sensors.forEach((s,i)=>Object.assign(s,{gpio:4+i,load_disconnected:i===1}));
+  const n=normalizeTelemetry(p);assert.equal(n.controlEnabled,true);assert.deepEqual(n.loads.map(l=>l.gpio),[4,5,6]);assert.equal(n.loads[1].disconnected,true);
+});
+test('5 A is design/simulation only',()=>{const c=defaultConfig('hardware');c.loads[0].maxCurrent=5;assert.equal(validateConfig(c,'hardware'),false);assert.equal(validateConfig(c,'simulation'),true);});

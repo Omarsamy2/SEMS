@@ -1,5 +1,6 @@
 import { defaultConfig, validateConfig } from '../src/services/config.js';
 import http from 'node:http';
+import { validControllerCommand } from '../src/services/commands.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -69,6 +70,24 @@ const server=http.createServer(async(req,res)=>{
       return send(res,200,JSON.parse(raw));
     }catch{return send(res,503,{error:'ESP32 unavailable; check IP and Wi-Fi'});}
   }
+  if(req.method==='POST'&&url.pathname==='/api/controller/command'){
+    const token=process.env.SEMS_CONTROL_TOKEN||'';
+    if(token.length<24)return send(res,503,{error:'Set SEMS_CONTROL_TOKEN on the local backend'});
+    // Require JSON and local browser origin; prevent cross-site form commands.
+    if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||'')||
+       (req.headers.origin&&!/^http:\/\/(127\.0\.0\.1|localhost):(5173|4173|3001)$/.test(req.headers.origin)))
+      return send(res,403,{error:'Local JSON requests only'});
+    try{
+      let body='';for await(const chunk of req){body+=chunk;if(body.length>1024)return send(res,413,{error:'Command too large'});}
+      const {command}=JSON.parse(body);
+      if(!validControllerCommand(command))return send(res,400,{error:'Invalid controller command'});
+      const config=JSON.parse(readConfig.get('hardware')?.config_json||JSON.stringify(defaultConfig('hardware')));
+      const target=telemetryUrl(config.socketUrl);target.pathname='/api/command';
+      const reply=await fetch(target,{method:'POST',headers:{'Content-Type':'text/plain','X-SEMS-Token':token},body:command,signal:AbortSignal.timeout(2500),redirect:'error'});
+      if(!reply.ok)return send(res,reply.status===409?409:502,{error:'ESP32 rejected command; check fault, token or limits'});
+      return send(res,200,{ok:true,telemetry:await reply.json()});
+    }catch{return send(res,503,{error:'Command not confirmed; check controller state before retrying'});}
+  }
   if(req.method==='GET'&&url.pathname==='/api/energy')return send(res,200,{loads:readEnergy.all(selectedSource)});
   if(req.method==='GET'&&url.pathname==='/api/events'){
     const limit=boundedLimit(url);return limit?send(res,200,{events:eventsQuery.all(limit)}):send(res,400,{error:'limit must be 1–1000'});
@@ -83,7 +102,7 @@ const server=http.createServer(async(req,res)=>{
   let input;try{input=JSON.parse(text)}catch{return send(res,400,{error:'Invalid JSON'});}
   const ts=Date.now();
   if(url.pathname==='/api/config'){
-    if(!validateConfig(input))return send(res,400,{error:'Invalid configuration'});
+    if(!validateConfig(input,selectedSource))return send(res,400,{error:'Invalid configuration'});
     saveConfig.run(selectedSource,JSON.stringify(input));
     return send(res,200,{config:input});
   }

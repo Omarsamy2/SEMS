@@ -10,7 +10,7 @@ const char* WIFI_SSID = "";
 const char* WIFI_PASSWORD = "";
 #endif
 
-// SEMS v0.6: confirmed GPIO4/5/6 wiring. Low-voltage DC prototype only.
+// SEMS v0.7: confirmed GPIO4/5/6 wiring. Low-voltage DC prototype only.
 #ifndef SEMS_CONTROL_TOKEN
 #define SEMS_CONTROL_TOKEN ""
 #endif
@@ -35,7 +35,9 @@ struct Channel {
   bool enabled=false, online=false, locked=false, shed=false, wanted=false, previousValid=false;
   const char* fault="";
   float voltage=0,current=0,power=0,previousPower=0,peak=0;
-  float limit=HARD_MAX_A, expected=0;
+  float limit=HARD_MAX_A, expected=0, wattLimit=0, voltageMin=0, voltageMax=0;
+  float faultCurrent=0,faultVoltage=0,faultPower=0;
+  bool faultMeasured=false;
   double wh=0;
   uint32_t changed=0, lowSince=0, testUntil=0;
   bool lowActive=false, disconnected=false, testing=false;
@@ -43,8 +45,8 @@ struct Channel {
 };
 Channel channels[]={
   {0x40,4,1,"Cooling Fan"},
-  {0x41,5,2,"Secondary Load"},
-  {0x44,6,3,"Resistive Load"}
+  {0x41,5,2,"LED 1"},
+  {0x44,6,3,"LED 2"}
 };
 bool reg(uint8_t addr,uint8_t r,uint16_t &out){
   Wire.beginTransmission(addr);Wire.write(r);
@@ -61,8 +63,12 @@ void output(Channel &c,bool on){
   if(c.enabled!=on){digitalWrite(c.pin,on?HIGH:LOW);c.enabled=on;c.changed=millis();c.lowActive=false;c.disconnected=false;if(!on)c.testing=false;}
 }
 void trip(Channel &c,const char* reason){
-  if(c.fault[0]==0)Serial.printf("FAULT %s: %s\n",c.name,reason);
-  output(c,false);c.fault=reason;c.wanted=false;c.shed=false;
+  if(c.fault[0]==0){
+    c.fault=reason;c.faultMeasured=c.online;
+    c.faultCurrent=c.current;c.faultVoltage=c.voltage;c.faultPower=c.power;
+    Serial.printf("FAULT %s: %s, V=%.3f I=%.4f P=%.3f\n",c.name,reason,c.voltage,c.current,c.power);
+  }
+  output(c,false);c.wanted=false;c.shed=false;
 }
 void stopAll(){
   automatic=false;over=false;
@@ -78,6 +84,7 @@ void sample(){
     if(integrate&&c.previousValid)c.wh+=(c.previousPower+c.power)*0.5*dt/3600000.0;
     c.previousPower=c.power;c.previousValid=true;c.peak=fmaxf(c.peak,c.power);total+=c.power;
     if(fabsf(c.current)>c.limit)trip(c,"overcurrent");
+    else if(c.wattLimit>0&&c.power>c.wattLimit)trip(c,"power_limit");
     // Only flag a suspected open load when rated/measured consumption warrants it.
     // Current below 5 mA for 3 s while commanded ON is an advisory, not proof.
     if(c.enabled&&fmaxf(c.expected,c.lastOnPower)>=0.05f&&fabsf(c.current)<0.005f){
@@ -91,7 +98,7 @@ void sample(){
   if(!allOnline)stopAll();
 }
 bool canEnable(Channel &c){
-  return allOnline&&c.online&&!c.fault[0]&&fabsf(c.current)<=c.limit;
+  return allOnline&&c.online&&!c.fault[0]&&fabsf(c.current)<=c.limit&&(c.wattLimit==0||c.power<=c.wattLimit);
 }
 void manage(){
   if(!automatic||!allOnline){over=false;return;}
@@ -114,7 +121,7 @@ void manage(){
 }
 String jsonBool(bool v){return v?"true":"false";}
 String json(){
-  String s="{\"firmware\":\"0.6-3load\",\"uptime_ms\":"+String(millis());
+  String s="{\"firmware\":\"0.7-3load\",\"uptime_ms\":"+String(millis());
   s+=",\"control_enabled\":"+jsonBool(strlen(SEMS_CONTROL_TOKEN)>=24)+",\"tariff\":"+String(rate,4);
   double wh=0;for(auto &c:channels)wh+=c.wh;
   s+=",\"energy_wh\":"+String(wh,6)+",\"energy_kwh\":"+String(wh/1000.0,9)+",\"energy_cost\":"+String(wh/1000.0*rate,8);
@@ -129,6 +136,13 @@ String json(){
     s+=",\"gpio\":"+String(c.pin)+",\"expected_w\":"+String(c.expected,3)+",\"estimated_current_a\":"+(c.online&&c.voltage>0.1f?String(c.expected/c.voltage,4):String("null"));
     s+=",\"load_disconnected\":"+jsonBool(c.disconnected)+",\"energy_kwh\":"+String(c.wh/1000.0,9)+",\"energy_cost\":"+String(c.wh/1000.0*rate,8);
     s+=",\"fault\":\""+String(c.fault)+"\",\"max_current_a\":"+String(c.limit,3);
+    s+=",\"requested\":"+jsonBool(c.wanted)+",\"max_power_w\":"+String(c.wattLimit,3);
+    s+=",\"min_voltage_v\":"+String(c.voltageMin,3)+",\"max_voltage_v\":"+String(c.voltageMax,3);
+    s+=",\"voltage_warning\":"+jsonBool(c.online&&((c.voltageMin>0&&c.voltage<c.voltageMin)||(c.voltageMax>0&&c.voltage>c.voltageMax)));
+    s+=",\"off_current_warning\":"+jsonBool(c.online&&!c.enabled&&fabsf(c.current)>0.005f);
+    s+=",\"fault_current_a\":"+(c.faultMeasured?String(c.faultCurrent,4):String("null"));
+    s+=",\"fault_voltage_v\":"+(c.faultMeasured?String(c.faultVoltage,3):String("null"));
+    s+=",\"fault_power_w\":"+(c.faultMeasured?String(c.faultPower,3):String("null"));
     s+=",\"voltage_v\":"+(c.online?String(c.voltage,3):String("null"));
     s+=",\"current_a\":"+(c.online?String(c.current,4):String("null"));
     s+=",\"power_w\":"+(c.online?String(c.power,3):String("null"));
@@ -145,7 +159,7 @@ bool command(String line){
   if(line=="PING"){Serial.println("PONG");return true;}
   if(line=="START"){stream=true;return true;}
   if(line=="PAUSE"){stream=false;return true;}
-  if(line=="HELP"){Serial.println("PING, READ, SCAN, START, PAUSE, LOAD n ON/OFF, TEST n, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, CURRENT n A, EXPECT n W, BUDGET W, RATE, AUTO, MANUAL, STOP");return true;}
+  if(line=="HELP"){Serial.println("PING, READ, SCAN, START, PAUSE, LOAD n ON/OFF, TEST n, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, CURRENT n A, EXPECT n W, POWER n W, VMIN n V, VMAX n V, BUDGET W, RATE, AUTO, MANUAL, STOP");return true;}
   if(line=="STOP"){stream=false;stopAll();Serial.println("All outputs OFF");return true;}
   if(line=="READ"||line=="JSON"||line=="STATUS"){Serial.println(json());return true;}
   if(line=="SCAN"){sample();Serial.println(json());return true;}
@@ -165,14 +179,17 @@ bool command(String line){
       if(op=="TEST"&&arg==""){sample();if(!automatic&&!c.enabled&&canEnable(c)){c.wanted=false;c.shed=false;output(c,true);c.testing=true;c.testUntil=millis()+TEST_MS;Serial.println("OK; 5 second test");return true;}}
       if(op=="LOAD"&&arg=="ON"){sample();if(canEnable(c)){
         c.testing=false;c.wanted=true;c.shed=false;output(c,true);Serial.println("OK");return true;}}
-      if(op=="CLEAR"&&arg==""){sample();if(allOnline&&c.online&&!c.enabled&&fabsf(c.current)<=c.limit){c.fault="";Serial.println("OK; load remains OFF");return true;}}
+      if(op=="CLEAR"&&arg==""){sample();if(allOnline&&c.online&&!c.enabled&&fabsf(c.current)<=0.005f&&(c.wattLimit==0||c.power<=c.wattLimit)){c.fault="";c.faultMeasured=false;Serial.println("OK; load remains OFF");return true;}}
       if(op=="LOCK"&&(arg=="ON"||arg=="OFF")){c.locked=arg=="ON";Serial.println("OK");return true;}
       if(op=="PRIORITY"&&(arg=="1"||arg=="2"||arg=="3")){c.priority=arg.toInt();Serial.println("OK");return true;}
       if(op=="CURRENT"&&number(arg,value)&&value>=0.01f&&value<=HARD_MAX_A){c.limit=value;if(c.online&&fabsf(c.current)>c.limit)trip(c,"overcurrent");Serial.println("OK");return true;}
+      if(op=="POWER"&&number(arg,value)&&value>=0&&value<=2){c.wattLimit=value;if(c.online&&value>0&&c.power>value)trip(c,"power_limit");Serial.println("OK");return true;}
+      if(op=="VMIN"&&number(arg,value)&&value>=0&&value<=6&&(value==0||c.voltageMax==0||value<=c.voltageMax)){c.voltageMin=value;Serial.println("OK");return true;}
+      if(op=="VMAX"&&number(arg,value)&&value>=0&&value<=6&&(value==0||c.voltageMin==0||value>=c.voltageMin)){c.voltageMax=value;Serial.println("OK");return true;}
       if(op=="EXPECT"&&number(arg,value)&&value>=0&&value<=10){c.expected=value;Serial.println("OK");return true;}
     }
   }
-  Serial.println("Rejected. Commands: READ, SCAN, LOAD n ON/OFF, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, CURRENT n A, EXPECT n W, BUDGET W, AUTO, MANUAL, STOP");
+  Serial.println("Rejected. Commands: READ, SCAN, LOAD n ON/OFF, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, CURRENT n A, EXPECT n W, POWER n W, VMIN n V, VMAX n V, BUDGET W, AUTO, MANUAL, STOP");
   return false;
 }
 void setup(){

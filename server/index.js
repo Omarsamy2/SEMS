@@ -84,7 +84,11 @@ const server=http.createServer(async(req,res)=>{
       const config=JSON.parse(readConfig.get('hardware')?.config_json||JSON.stringify(defaultConfig('hardware')));
       const target=telemetryUrl(config.socketUrl);target.pathname='/api/command';
       const reply=await fetch(target,{method:'POST',headers:{'Content-Type':'text/plain','X-SEMS-Token':token},body:command,signal:AbortSignal.timeout(2500),redirect:'error'});
-      if(!reply.ok)return send(res,reply.status===409?409:502,{error:'ESP32 rejected command; check fault, token or limits'});
+      if(reply.status===409){
+        const telemetry=await reply.json();
+        return send(res,409,{error:'ESP32 rejected '+command+'; inspect channel fault and limits',telemetry});
+      }
+      if(!reply.ok)return send(res,502,{error:'ESP32 rejected command; check token or network'});
       return send(res,200,{ok:true,telemetry:await reply.json()});
     }catch{return send(res,503,{error:'Command not confirmed; check controller state before retrying'});}
   }

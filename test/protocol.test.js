@@ -35,3 +35,10 @@ test('new telemetry carries GPIO, control and disconnection advisory',()=>{
   const n=normalizeTelemetry(p);assert.equal(n.controlEnabled,true);assert.deepEqual(n.loads.map(l=>l.gpio),[4,5,6]);assert.equal(n.loads[1].disconnected,true);
 });
 test('5 A is design/simulation only',()=>{const c=defaultConfig('hardware');c.loads[0].maxCurrent=5;assert.equal(validateConfig(c,'hardware'),false);assert.equal(validateConfig(c,'simulation'),true);});
+
+test('v0.7 diagnostics and threshold commands',()=>{
+  for(const c of ['POWER 2 0.1','POWER 3 0','VMIN 2 4.5','VMAX 3 5.5','CURRENT 2 0.025'])assert.equal(validControllerCommand(c),true,c);
+  for(const c of ['POWER 2 3','VMAX 1 7','CURRENT 3 0.001'])assert.equal(validControllerCommand(c),false,c);
+  const p=packet();Object.assign(p.sensors[1],{enabled:false,fault:'overcurrent',fault_current_a:0.26,fault_voltage_v:5.3,fault_power_w:1.38,max_power_w:.1,requested:false,voltage_warning:true});
+  const l=normalizeTelemetry(p).loads[1];assert.equal(l.fault,'overcurrent');assert.equal(l.faultCurrent,.26);assert.equal(l.maxPower,.1);assert.equal(l.voltageWarning,true);assert.equal(l.requested,false);
+});

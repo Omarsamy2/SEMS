@@ -1,0 +1,35 @@
+#pragma once
+// Pure, deterministic priority policy. Smaller rank and channel index win.
+struct PriorityLoad {
+  int priority;
+  bool enabled, locked, pending;
+  float watts, restoreWatts;
+};
+inline bool outranks(const PriorityLoad *loads,int a,int b){
+  return loads[a].priority<loads[b].priority ||
+    (loads[a].priority==loads[b].priority && a<b);
+}
+inline int lowestRunning(const PriorityLoad *loads,int count,int higher=-1){
+  int candidate=-1;
+  for(int i=0;i<count;i++)if(loads[i].enabled&&!loads[i].locked&&
+    (higher<0||outranks(loads,higher,i))&&
+    (candidate<0||outranks(loads,candidate,i)))candidate=i;
+  return candidate;
+}
+inline int highestPending(const PriorityLoad *loads,int count){
+  int candidate=-1;
+  for(int i=0;i<count;i++)if(loads[i].pending&&
+    (candidate<0||outranks(loads,i,candidate)))candidate=i;
+  return candidate;
+}
+// Return one lower-priority victim only if releasing sufficient lower-priority
+// capacity could admit the higher-priority pending load. Re-measure after each.
+inline int replacementVictim(const PriorityLoad *loads,int count,int higher,float total,float budget){
+  if(higher<0)return -1;
+  float reclaim=0;
+  for(int i=0;i<count;i++)if(loads[i].enabled&&!loads[i].locked&&outranks(loads,higher,i))reclaim+=loads[i].watts;
+  const float remaining=total-reclaim>0?total-reclaim:0;
+  if(remaining+loads[higher].restoreWatts>budget-.02f)return -1;
+  if(remaining>budget-.10f)return -1;
+  return lowestRunning(loads,count,higher);
+}

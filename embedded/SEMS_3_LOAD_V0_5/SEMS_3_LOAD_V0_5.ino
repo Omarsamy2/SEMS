@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <math.h>
+#include "priority_policy.h"
 #if __has_include("secrets.h")
 #include "secrets.h"
 #else
@@ -10,7 +11,7 @@ const char* WIFI_SSID = "";
 const char* WIFI_PASSWORD = "";
 #endif
 
-// SEMS v0.10: confirmed GPIO4/5/6 wiring. Low-voltage DC prototype only.
+// SEMS v0.11: confirmed GPIO4/5/6 wiring. Low-voltage DC prototype only.
 #ifndef SEMS_CONTROL_TOKEN
 #define SEMS_CONTROL_TOKEN ""
 #endif
@@ -28,6 +29,8 @@ uint32_t reportAt=0;
 constexpr uint32_t REPORT_MS=1000, DISCONNECT_MS=3000, TEST_MS=5000;
 bool automatic=false, allOnline=false, over=false, serverStarted=false;
 uint32_t overSince=0, sampleAt=0, wifiAt=0, events=0;
+uint32_t lastBudgetSwitch=0;
+const char* budgetState="manual";
 float total=0;
 // 5 V bench supply must be measurable upstream of the switches even when OFF.
 constexpr float SUPPLY_MIN_V=4.0f, SUPPLY_MAX_V=5.5f;
@@ -176,34 +179,58 @@ void sample(){
 bool canEnable(Channel &c){
   return supplyReady&&allOnline&&c.online&&!c.fault[0]&&fabsf(c.current)<=fminf(c.limit,BENCH_MAX_A)&&(c.wattLimit==0||c.power<=c.wattLimit);
 }
+void shedForBudget(int i,uint32_t now){
+  Channel &c=channels[i];output(c,false);c.shed=true;events++;
+  lastBudgetSwitch=now;over=false;
+  Serial.printf("BUDGET SHED %s: priority %u, total %.3f W, budget %.3f W\n",c.name,c.priority,total,budget);
+}
 void manage(){
-  if(!automatic||!allOnline||!supplyReady){over=false;return;}
+  if(!automatic||!allOnline||!supplyReady){over=false;budgetState="manual";return;}
   uint32_t now=millis();
+  PriorityLoad plan[3];
+  for(int i=0;i<3;i++){
+    Channel &c=channels[i];
+    float need=fmaxf(c.expected,c.lastOnPower*1.2f);
+    bool pending=c.shed&&c.wanted&&!c.manualRestart&&canEnable(c)&&(!c.profileAuto||c.profileValid)&&need>0;
+    plan[i]={c.priority,c.enabled,c.locked,pending,c.power,need};
+  }
   if(total>budget){
+    budgetState="over_budget";
     if(!over){over=true;overSince=now;}
     if(now-overSince<OVERLOAD_MS)return;
-    Channel* candidate=nullptr;
-    for(auto &c:channels)if(c.enabled&&!c.locked&&(!candidate||c.priority>candidate->priority||
-      (c.priority==candidate->priority&&c.pin>candidate->pin)))candidate=&c;
-    if(candidate){output(*candidate,false);candidate->shed=true;events++;over=false;}
-    return; // locked loads can leave a budget warning; never bypass overcurrent/fault protection.
+    int i=lowestRunning(plan,3);
+    if(i>=0){shedForBudget(i,now);budgetState="shedding";}
+    else budgetState="locked_over_budget";
+    return;
   }
-  over=false;
-  Channel* candidate=nullptr;
-  for(auto &c:channels)if(c.shed&&c.wanted&&!c.manualRestart&&canEnable(c)&&(!c.profileAuto||c.profileValid)&&fmaxf(c.expected,c.lastOnPower*1.2f)>0&&
-     now-c.changed>=OFF_MS&&total<=fmaxf(0,budget-0.10f)&&total+fmaxf(c.expected,c.lastOnPower*1.2f)<=budget-0.02f&&
-     (!candidate||c.priority<candidate->priority))candidate=&c;
-  if(candidate){output(*candidate,true);candidate->shed=false;}
+  over=false;budgetState="within_budget";
+  // Select by priority BEFORE checking headroom or minimum OFF interval:
+  // lower-ranked pending loads cannot leapfrog the highest eligible request.
+  int i=highestPending(plan,3);
+  if(i<0)return;
+  budgetState="waiting_priority";
+  Channel &c=channels[i];
+  if(now-c.changed<OFF_MS||now-lastBudgetSwitch<OVERLOAD_MS)return;
+  if(total<=fmaxf(0,budget-.10f)&&total+plan[i].restoreWatts<=budget-.02f){
+    output(c,true);c.shed=false;lastBudgetSwitch=now;budgetState="restoring";
+    Serial.printf("BUDGET RESTORE %s: priority %u\n",c.name,c.priority);
+    return;
+  }
+  // Priority changes can make a higher-ranked shed load more important than
+  // a currently running load. Release only lower-ranked unlocked capacity.
+  int victim=replacementVictim(plan,3,i,total,budget);
+  if(victim>=0){shedForBudget(victim,now);budgetState="priority_rebalance";}
 }
 String jsonBool(bool v){return v?"true":"false";}
 String json(){
-  String s="{\"firmware\":\"0.10-3load\",\"uptime_ms\":"+String(millis());
+  String s="{\"firmware\":\"0.11-3load\",\"uptime_ms\":"+String(millis());
   s+=",\"control_enabled\":"+jsonBool(strlen(SEMS_CONTROL_TOKEN)>=24)+",\"tariff\":"+String(rate,4);
   double wh=0;for(auto &c:channels)wh+=c.wh;
   s+=",\"energy_wh\":"+String(wh,6)+",\"energy_kwh\":"+String(wh/1000.0,9)+",\"energy_cost\":"+String(wh/1000.0*rate,8);
   s+=",\"mode\":\""+String(automatic?"AUTO":"MANUAL")+"\",\"power_budget_w\":"+String(budget,3);
   s+=",\"sensor_fault\":"+jsonBool(!allOnline)+",\"total_power_w\":"+(allOnline?String(total,3):String("null"));
   s+=",\"supply_ready\":"+jsonBool(supplyReady)+",\"supply_state\":\""+String(supplyState)+"\",\"restart_reason\":\""+String(restartReason)+"\",\"power_interruptions\":"+String(powerInterruptions);
+  s+=",\"budget_state\":\""+String(automatic?budgetState:"manual")+"\"";
   s+=",\"load_shedding_events\":"+String(events)+",\"sensors\":[";
   for(int i=0;i<3;i++){
     Channel &c=channels[i];if(i)s+=",";
@@ -248,7 +275,7 @@ bool command(String line){
   if(line=="READ"||line=="JSON"||line=="STATUS"){Serial.println(json());return true;}
   if(line=="SCAN"){sample();Serial.println(json());return true;}
   if(line=="AUTO"){sample();automatic=allOnline&&supplyReady;Serial.println(automatic?"AUTO enabled; only requested loads eligible":"Supply not ready or sensor fault");return automatic;}
-  if(line=="MANUAL"){automatic=false;over=false;for(auto &c:channels)c.shed=false;Serial.println("MANUAL");return true;}
+  if(line=="MANUAL"){automatic=false;over=false;for(auto &c:channels){if(c.shed)c.wanted=false;c.shed=false;}Serial.println("MANUAL; pending budget restorations cancelled");return true;}
   if(line.startsWith("BUDGET ")){float v;if(number(line.substring(7),v)&&v>=0.10f&&v<=10.0f){budget=v;over=false;Serial.println("OK");return true;}}
   if(line.startsWith("RATE ")){float v;if(number(line.substring(5),v)&&v>=0&&v<=10){rate=v;Serial.println("OK");return true;}}
   // LOAD n ON/OFF, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3,
@@ -294,7 +321,7 @@ void setup(){
     WiFi.mode(WIFI_AP);apMode=WiFi.softAP("SEMS-Prototype",SEMS_AP_PASSWORD);
     if(apMode){server.begin();serverStarted=true;Serial.print("http://");Serial.print(WiFi.softAPIP());Serial.println("/api/telemetry");}
   }
-  Serial.println("SEMS v0.10 ready; all MOSFETs OFF. Supply must qualify; explicit LOAD ON required. READ for telemetry.");
+  Serial.println("SEMS v0.11 ready; all MOSFETs OFF. Supply must qualify; explicit LOAD ON required. READ for telemetry.");
 }
 void loop(){
   static String buffer;static bool overflow=false;

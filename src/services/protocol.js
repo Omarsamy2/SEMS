@@ -23,7 +23,7 @@ export function normalizeTelemetry(payload) {
     if(loads.some(x=>!x))return null;
     return {loads,limit:payload.power_budget_w,mode:payload.mode,firmware:payload.firmware,
       onlineCount:loads.filter(l=>l.online).length,sensorFault:loads.some(l=>!l.online)||payload.sensor_fault===true,
-      supplyReady:typeof payload.supply_ready==='boolean'?payload.supply_ready:null,supplyState:payload.supply_state??null,restartReason:payload.restart_reason??null,powerInterruptions:payload.power_interruptions??null,uptime:payload.uptime_ms,sheddingEvents:payload.load_shedding_events,controlEnabled:payload.control_enabled===true};
+      budgetState:payload.budget_state??null,supplyReady:typeof payload.supply_ready==='boolean'?payload.supply_ready:null,supplyState:payload.supply_state??null,restartReason:payload.restart_reason??null,powerInterruptions:payload.power_interruptions??null,uptime:payload.uptime_ms,sheddingEvents:payload.load_shedding_events,controlEnabled:payload.control_enabled===true};
   }
   if (!payload || payload.type !== 'telemetry' || !Array.isArray(payload.loads) || payload.loads.length !== 3) return null;
   const ids = new Set();

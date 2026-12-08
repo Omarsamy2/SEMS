@@ -112,22 +112,22 @@ void manage(){
      (!candidate||c.priority<candidate->priority))candidate=&c;
   if(candidate){output(*candidate,true);candidate->shed=false;}
 }
-String boolean(bool v){return v?"true":"false";}
+String jsonBool(bool v){return v?"true":"false";}
 String json(){
   String s="{\"firmware\":\"0.6-3load\",\"uptime_ms\":"+String(millis());
-  s+=",\"control_enabled\":"+boolean(strlen(SEMS_CONTROL_TOKEN)>=24)+",\"tariff\":"+String(rate,4);
+  s+=",\"control_enabled\":"+jsonBool(strlen(SEMS_CONTROL_TOKEN)>=24)+",\"tariff\":"+String(rate,4);
   double wh=0;for(auto &c:channels)wh+=c.wh;
   s+=",\"energy_wh\":"+String(wh,6)+",\"energy_kwh\":"+String(wh/1000.0,9)+",\"energy_cost\":"+String(wh/1000.0*rate,8);
   s+=",\"mode\":\""+String(automatic?"AUTO":"MANUAL")+"\",\"power_budget_w\":"+String(budget,3);
-  s+=",\"sensor_fault\":"+boolean(!allOnline)+",\"total_power_w\":"+(allOnline?String(total,3):String("null"));
+  s+=",\"sensor_fault\":"+jsonBool(!allOnline)+",\"total_power_w\":"+(allOnline?String(total,3):String("null"));
   s+=",\"load_shedding_events\":"+String(events)+",\"sensors\":[";
   for(int i=0;i<3;i++){
     Channel &c=channels[i];if(i)s+=",";
     s+="{\"address\":\"0x"+String(c.address,HEX)+"\",\"name\":\""+String(c.name)+"\"";
-    s+=",\"online\":"+boolean(c.online)+",\"enabled\":"+boolean(c.enabled);
-    s+=",\"locked\":"+boolean(c.locked)+",\"shed\":"+boolean(c.shed)+",\"priority\":"+String(c.priority);
+    s+=",\"online\":"+jsonBool(c.online)+",\"enabled\":"+jsonBool(c.enabled);
+    s+=",\"locked\":"+jsonBool(c.locked)+",\"shed\":"+jsonBool(c.shed)+",\"priority\":"+String(c.priority);
     s+=",\"gpio\":"+String(c.pin)+",\"expected_w\":"+String(c.expected,3)+",\"estimated_current_a\":"+(c.online&&c.voltage>0.1f?String(c.expected/c.voltage,4):String("null"));
-    s+=",\"load_disconnected\":"+boolean(c.disconnected)+",\"energy_kwh\":"+String(c.wh/1000.0,9)+",\"energy_cost\":"+String(c.wh/1000.0*rate,8);
+    s+=",\"load_disconnected\":"+jsonBool(c.disconnected)+",\"energy_kwh\":"+String(c.wh/1000.0,9)+",\"energy_cost\":"+String(c.wh/1000.0*rate,8);
     s+=",\"fault\":\""+String(c.fault)+"\",\"max_current_a\":"+String(c.limit,3);
     s+=",\"voltage_v\":"+(c.online?String(c.voltage,3):String("null"));
     s+=",\"current_a\":"+(c.online?String(c.current,4):String("null"));

@@ -18,7 +18,7 @@ export function normalizeTelemetry(payload) {
         priority:Number.isInteger(s.priority)?s.priority:i+1,locked:s.locked===true,
         fault:s.fault||null,shed:s.shed===true,controlled:typeof s.enabled==='boolean'||i===0,
         voltage:s.online?s.voltage_v:null,current:s.online?s.current_a:null,watts:s.online?s.power_w:null,
-        energyWh:s.energy_wh??null,maxCurrent:s.max_current_a??null,gpio:s.gpio??null,expectedWatts:s.expected_w??null,disconnected:s.load_disconnected===true,requested:typeof s.requested==='boolean'?s.requested:s.enabled===true||s.shed===true,maxPower:s.max_power_w??null,minVoltage:s.min_voltage_v??null,maxVoltage:s.max_voltage_v??null,voltageWarning:s.voltage_warning===true,offCurrentWarning:s.off_current_warning===true,faultCurrent:s.fault_current_a??null,faultVoltage:s.fault_voltage_v??null,faultPower:s.fault_power_w??null};
+        energyWh:s.energy_wh??null,maxCurrent:s.max_current_a??null,benchCurrent:s.bench_current_ceiling_a??null,effectiveCurrent:s.effective_current_limit_a??null,gpio:s.gpio??null,expectedWatts:s.expected_w??null,disconnected:s.load_disconnected===true,requested:typeof s.requested==='boolean'?s.requested:s.enabled===true||s.shed===true,maxPower:s.max_power_w??null,minVoltage:s.min_voltage_v??null,maxVoltage:s.max_voltage_v??null,voltageWarning:s.voltage_warning===true,offCurrentWarning:s.off_current_warning===true,faultCurrent:s.fault_current_a??null,faultVoltage:s.fault_voltage_v??null,faultPower:s.fault_power_w??null};
     });
     if(loads.some(x=>!x))return null;
     return {loads,limit:payload.power_budget_w,mode:payload.mode,firmware:payload.firmware,

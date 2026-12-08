@@ -28,13 +28,13 @@ test('overcurrent overrides lock',()=>{
 import { validControllerCommand } from '../src/services/commands.js';
 test('control command allowlist and bench limit',()=>{
   for(const c of ['LOAD 1 ON','LOAD 3 OFF','LOCK 2 ON','PRIORITY 3 1','CURRENT 1 0.25','EXPECT 2 0','BUDGET 0.7','STOP','AUTO','MANUAL','CLEAR 2'])assert.equal(validControllerCommand(c),true,c);
-  for(const c of ['LOAD 4 ON','CURRENT 1 5','LOAD 1 ON\nSTOP','BUDGET 0','RATE NaN','TEST 1','LOAD 1 ON '])assert.equal(validControllerCommand(c),false,c);
+  for(const c of ['LOAD 4 ON','CURRENT 1 5.01','LOAD 1 ON\nSTOP','BUDGET 0','RATE NaN','TEST 1','LOAD 1 ON '])assert.equal(validControllerCommand(c),false,c);
 });
 test('new telemetry carries GPIO, control and disconnection advisory',()=>{
   const p=packet();p.control_enabled=true;p.sensors.forEach((s,i)=>Object.assign(s,{gpio:4+i,load_disconnected:i===1}));
   const n=normalizeTelemetry(p);assert.equal(n.controlEnabled,true);assert.deepEqual(n.loads.map(l=>l.gpio),[4,5,6]);assert.equal(n.loads[1].disconnected,true);
 });
-test('5 A is design/simulation only',()=>{const c=defaultConfig('hardware');c.loads[0].maxCurrent=5;assert.equal(validateConfig(c,'hardware'),false);assert.equal(validateConfig(c,'simulation'),true);});
+test('5 A is a selectable configured maximum',()=>{const c=defaultConfig('hardware');assert.ok(c.loads.every(l=>l.maxCurrent===5));assert.equal(validateConfig(c,'hardware'),true);c.loads[0].maxCurrent=5.01;assert.equal(validateConfig(c,'hardware'),false);assert.equal(validControllerCommand('CURRENT 2 5'),true);});
 
 test('v0.7 diagnostics and threshold commands',()=>{
   for(const c of ['POWER 2 0.1','POWER 3 0','VMIN 2 4.5','VMAX 3 5.5','CURRENT 2 0.025'])assert.equal(validControllerCommand(c),true,c);
@@ -42,3 +42,5 @@ test('v0.7 diagnostics and threshold commands',()=>{
   const p=packet();Object.assign(p.sensors[1],{enabled:false,fault:'overcurrent',fault_current_a:0.26,fault_voltage_v:5.3,fault_power_w:1.38,max_power_w:.1,requested:false,voltage_warning:true});
   const l=normalizeTelemetry(p).loads[1];assert.equal(l.fault,'overcurrent');assert.equal(l.faultCurrent,.26);assert.equal(l.maxPower,.1);assert.equal(l.voltageWarning,true);assert.equal(l.requested,false);
 });
+
+test('prototype trip ceiling remains separate from configured limit',()=>{const p=packet();Object.assign(p.sensors[1],{max_current_a:5,bench_current_ceiling_a:.25,effective_current_limit_a:.25,fault:'bench_overcurrent'});const l=normalizeTelemetry(p).loads[1];assert.equal(l.maxCurrent,5);assert.equal(l.benchCurrent,.25);assert.equal(l.effectiveCurrent,.25);assert.equal(l.fault,'bench_overcurrent');});

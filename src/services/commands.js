@@ -6,5 +6,5 @@ export function validControllerCommand(value){
   const m=value.match(/^(?:(CURRENT|EXPECT|POWER|VMIN|VMAX) [123]|(BUDGET|RATE)) (\d+(?:\.\d+)?)$/);
   if(!m)return false;
   const n=Number(m[3]),op=m[1]||m[2];
-  return Number.isFinite(n)&&(op==='CURRENT'?n>=.01&&n<=.25:op==='BUDGET'?n>=.1&&n<=10:op==='POWER'?n>=0&&n<=2:op==='VMIN'||op==='VMAX'?n>=0&&n<=6:n>=0&&n<=10);
+  return Number.isFinite(n)&&(op==='CURRENT'?n>=.01&&n<=5:op==='BUDGET'?n>=.1&&n<=10:op==='POWER'?n>=0&&n<=2:op==='VMIN'||op==='VMAX'?n>=0&&n<=6:n>=0&&n<=10);
 }

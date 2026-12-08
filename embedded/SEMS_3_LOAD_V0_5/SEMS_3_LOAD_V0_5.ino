@@ -10,7 +10,7 @@ const char* WIFI_SSID = "";
 const char* WIFI_PASSWORD = "";
 #endif
 
-// SEMS v0.8: confirmed GPIO4/5/6 wiring. Low-voltage DC prototype only.
+// SEMS v0.9: confirmed GPIO4/5/6 wiring. Low-voltage DC prototype only.
 #ifndef SEMS_CONTROL_TOKEN
 #define SEMS_CONTROL_TOKEN ""
 #endif
@@ -43,6 +43,12 @@ struct Channel {
   uint32_t changed=0, lowSince=0, testUntil=0;
   bool lowActive=false, disconnected=false, testing=false;
   float lastOnPower=0;
+  bool profileAuto=true, profileValid=false;
+  const char* profile="unverified";
+  uint8_t profileSamples=0;
+  uint32_t profileAt=0;
+  float profileSumV=0,profileSumI=0,profileSumP=0,profileMinP=0,profileMaxP=0;
+  float learnedV=0,learnedI=0,learnedP=0;
 };
 Channel channels[]={
   {0x40,4,1,"Cooling Fan"},
@@ -60,8 +66,49 @@ bool readChannel(Channel &c){
      !reg(c.address,0x01,i)||!reg(c.address,0x02,v)||!reg(c.address,0x03,p))return false;
   c.current=(int16_t)i*0.00125f;c.voltage=v*0.00125f;c.power=p*0.01f;return isfinite(c.power)&&isfinite(c.current)&&isfinite(c.voltage);
 }
+// Passive profiling only: no output switching or protection changes.
+void resetProfileWindow(Channel &c){
+  c.profileSamples=0;c.profileAt=0;c.profileSumV=0;c.profileSumI=0;c.profileSumP=0;
+  c.profileMinP=0;c.profileMaxP=0;
+}
+void invalidateProfile(Channel &c){
+  resetProfileWindow(c);c.profileValid=false;c.profile="unverified";
+  c.learnedV=0;c.learnedI=0;c.learnedP=0;
+  if(c.profileAuto){c.expected=0;c.lastOnPower=0;}
+}
+void learnProfile(Channel &c,uint32_t now){
+  if(!c.profileAuto||!c.enabled||!c.online||c.fault[0])return;
+  if(now-c.changed<2000)return;
+  if(c.profileAt&&now-c.profileAt<500)return;
+  if(c.profileAt&&now-c.profileAt>1500)resetProfileWindow(c);
+  // Reject absent supply, reverse current, near-zero and unsafe readings.
+  // Do not infer identity or learn a budget from abnormal measurements.
+  if(c.voltage<4.0f||c.voltage>5.5f||c.current<0.005f||
+     c.current>fminf(c.limit,BENCH_MAX_A)||c.power<0.02f||
+     (c.wattLimit>0&&c.power>c.wattLimit)){
+    invalidateProfile(c);return;
+  }
+  c.profileAt=now;
+  if(c.profileSamples==0)c.profileMinP=c.profileMaxP=c.power;
+  c.profileMinP=fminf(c.profileMinP,c.power);c.profileMaxP=fmaxf(c.profileMaxP,c.power);
+  c.profileSumV+=c.voltage;c.profileSumI+=c.current;c.profileSumP+=c.power;
+  if(++c.profileSamples<6)return;
+  float v=c.profileSumV/6.0f,i=c.profileSumI/6.0f,p=c.profileSumP/6.0f;
+  bool stable=c.profileMaxP-c.profileMinP<=fmaxf(0.03f,p*0.20f);
+  if(stable){
+    // A 5 V / 60 mA incandescent lamp is only an electrical match,
+    // not proof of model. Other loads can share the same signature.
+    bool lamp=v>=4.5f&&v<=5.5f&&i>=0.040f&&i<=0.085f&&p>=0.18f&&p<=0.47f;
+    const char* candidate=lamp?"aml7361_like":"generic_dc";
+    bool changed=!c.profileValid||strcmp(c.profile,candidate)!=0||fabsf(c.learnedP-p)>fmaxf(.03f,c.learnedP*.20f);
+    c.profileValid=true;c.profile=candidate;c.learnedV=v;c.learnedI=i;c.learnedP=p;
+    c.expected=fmaxf(lamp?0.30f:0.0f,p*1.20f);
+    if(changed)Serial.printf("PROFILE %s: %s, %.3f V %.4f A %.3f W; expected %.3f W\n",c.name,c.profile,v,i,p,c.expected);
+  }else{invalidateProfile(c);}
+  resetProfileWindow(c);
+}
 void output(Channel &c,bool on){
-  if(c.enabled!=on){digitalWrite(c.pin,on?HIGH:LOW);c.enabled=on;c.changed=millis();c.lowActive=false;c.disconnected=false;if(!on)c.testing=false;}
+  if(c.enabled!=on){digitalWrite(c.pin,on?HIGH:LOW);c.enabled=on;c.changed=millis();c.lowActive=false;c.disconnected=false;resetProfileWindow(c);if(!on)c.testing=false;}
 }
 void trip(Channel &c,const char* reason){
   if(c.fault[0]==0){
@@ -69,7 +116,7 @@ void trip(Channel &c,const char* reason){
     c.faultCurrent=c.current;c.faultVoltage=c.voltage;c.faultPower=c.power;
     Serial.printf("FAULT %s: %s, V=%.3f I=%.4f P=%.3f\n",c.name,reason,c.voltage,c.current,c.power);
   }
-  output(c,false);c.wanted=false;c.shed=false;
+  output(c,false);c.wanted=false;c.shed=false;invalidateProfile(c);
 }
 void stopAll(){
   automatic=false;over=false;
@@ -94,10 +141,11 @@ void sample(){
       if(now-c.lowSince>=DISCONNECT_MS)c.disconnected=true;
     }else{c.lowActive=false;c.disconnected=false;}
     if(c.enabled&&c.power>=0.02f)c.lastOnPower=fmaxf(c.lastOnPower,c.power);
+    learnProfile(c,now);
     if(c.testing&&(int32_t)(now-c.testUntil)>=0){output(c,false);c.wanted=false;c.shed=false;}
   }
   // Stop every output if aggregate consumption is unknown. Require deliberate rearm.
-  if(!allOnline)stopAll();
+  if(!allOnline){stopAll();for(auto &c:channels)invalidateProfile(c);}
 }
 bool canEnable(Channel &c){
   return allOnline&&c.online&&!c.fault[0]&&fabsf(c.current)<=fminf(c.limit,BENCH_MAX_A)&&(c.wattLimit==0||c.power<=c.wattLimit);
@@ -116,14 +164,14 @@ void manage(){
   }
   over=false;
   Channel* candidate=nullptr;
-  for(auto &c:channels)if(c.shed&&c.wanted&&canEnable(c)&&fmaxf(c.expected,c.lastOnPower*1.2f)>0&&
+  for(auto &c:channels)if(c.shed&&c.wanted&&canEnable(c)&&(!c.profileAuto||c.profileValid)&&fmaxf(c.expected,c.lastOnPower*1.2f)>0&&
      now-c.changed>=OFF_MS&&total<=fmaxf(0,budget-0.10f)&&total+fmaxf(c.expected,c.lastOnPower*1.2f)<=budget-0.02f&&
      (!candidate||c.priority<candidate->priority))candidate=&c;
   if(candidate){output(*candidate,true);candidate->shed=false;}
 }
 String jsonBool(bool v){return v?"true":"false";}
 String json(){
-  String s="{\"firmware\":\"0.8-3load\",\"uptime_ms\":"+String(millis());
+  String s="{\"firmware\":\"0.9-3load\",\"uptime_ms\":"+String(millis());
   s+=",\"control_enabled\":"+jsonBool(strlen(SEMS_CONTROL_TOKEN)>=24)+",\"tariff\":"+String(rate,4);
   double wh=0;for(auto &c:channels)wh+=c.wh;
   s+=",\"energy_wh\":"+String(wh,6)+",\"energy_kwh\":"+String(wh/1000.0,9)+",\"energy_cost\":"+String(wh/1000.0*rate,8);
@@ -140,6 +188,11 @@ String json(){
     s+=",\"fault\":\""+String(c.fault)+"\",\"max_current_a\":"+String(c.limit,3);
     s+=",\"bench_current_ceiling_a\":"+String(BENCH_MAX_A,3)+",\"effective_current_limit_a\":"+String(fminf(c.limit,BENCH_MAX_A),3);
     s+=",\"requested\":"+jsonBool(c.wanted)+",\"max_power_w\":"+String(c.wattLimit,3);
+    s+=",\"profile_auto\":"+jsonBool(c.profileAuto)+",\"profile_valid\":"+jsonBool(c.profileValid);
+    s+=",\"profile_kind\":\""+String(c.profile)+"\",\"profile_status\":\""+String(c.fault[0]?"fault":!c.profileAuto?"manual":!c.enabled?(c.profileValid?"last_known":"off_unverified"):c.profileValid?"learned":"learning")+"\"";
+    s+=",\"profile_voltage_v\":"+(c.profileValid?String(c.learnedV,3):String("null"));
+    s+=",\"profile_current_a\":"+(c.profileValid?String(c.learnedI,4):String("null"));
+    s+=",\"profile_power_w\":"+(c.profileValid?String(c.learnedP,3):String("null"));
     s+=",\"min_voltage_v\":"+String(c.voltageMin,3)+",\"max_voltage_v\":"+String(c.voltageMax,3);
     s+=",\"voltage_warning\":"+jsonBool(c.online&&((c.voltageMin>0&&c.voltage<c.voltageMin)||(c.voltageMax>0&&c.voltage>c.voltageMax)));
     s+=",\"off_current_warning\":"+jsonBool(c.online&&!c.enabled&&fabsf(c.current)>0.005f);
@@ -162,7 +215,7 @@ bool command(String line){
   if(line=="PING"){Serial.println("PONG");return true;}
   if(line=="START"){stream=true;return true;}
   if(line=="PAUSE"){stream=false;return true;}
-  if(line=="HELP"){Serial.println("PING, READ, SCAN, START, PAUSE, LOAD n ON/OFF, TEST n, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, CURRENT n A, EXPECT n W, POWER n W, VMIN n V, VMAX n V, BUDGET W, RATE, AUTO, MANUAL, STOP");return true;}
+  if(line=="HELP"){Serial.println("PING, READ, SCAN, START, PAUSE, LOAD n ON/OFF, TEST n, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, CURRENT n A, EXPECT n W, PROFILE n AUTO/MANUAL, POWER n W, VMIN n V, VMAX n V, BUDGET W, RATE, AUTO, MANUAL, STOP");return true;}
   if(line=="STOP"){stream=false;stopAll();Serial.println("All outputs OFF");return true;}
   if(line=="READ"||line=="JSON"||line=="STATUS"){Serial.println(json());return true;}
   if(line=="SCAN"){sample();Serial.println(json());return true;}
@@ -179,9 +232,9 @@ bool command(String line){
       Channel &c=channels[idText.toInt()-1];String arg=second<0?"":line.substring(second+1);
       float value;
       if(op=="LOAD"&&arg=="OFF"){output(c,false);c.wanted=false;c.shed=false;Serial.println("OK");return true;}
-      if(op=="TEST"&&arg==""){sample();if(!automatic&&!c.enabled&&canEnable(c)){c.wanted=false;c.shed=false;output(c,true);c.testing=true;c.testUntil=millis()+TEST_MS;Serial.println("OK; 5 second test");return true;}}
+      if(op=="TEST"&&arg==""){sample();if(!automatic&&!c.enabled&&canEnable(c)){invalidateProfile(c);c.wanted=false;c.shed=false;output(c,true);c.testing=true;c.testUntil=millis()+TEST_MS;Serial.println("OK; 5 second test");return true;}}
       if(op=="LOAD"&&arg=="ON"){sample();if(canEnable(c)){
-        c.testing=false;c.wanted=true;c.shed=false;output(c,true);Serial.println("OK");return true;}}
+        if(!c.enabled)invalidateProfile(c);c.testing=false;c.wanted=true;c.shed=false;output(c,true);Serial.println("OK");return true;}}
       if(op=="CLEAR"&&arg==""){sample();if(allOnline&&c.online&&!c.enabled&&fabsf(c.current)<=0.005f&&(c.wattLimit==0||c.power<=c.wattLimit)){c.fault="";c.faultMeasured=false;Serial.println("OK; load remains OFF");return true;}}
       if(op=="LOCK"&&(arg=="ON"||arg=="OFF")){c.locked=arg=="ON";Serial.println("OK");return true;}
       if(op=="PRIORITY"&&(arg=="1"||arg=="2"||arg=="3")){c.priority=arg.toInt();Serial.println("OK");return true;}
@@ -189,10 +242,11 @@ bool command(String line){
       if(op=="POWER"&&number(arg,value)&&value>=0&&value<=2){c.wattLimit=value;if(c.online&&value>0&&c.power>value)trip(c,"power_limit");Serial.println("OK");return true;}
       if(op=="VMIN"&&number(arg,value)&&value>=0&&value<=6&&(value==0||c.voltageMax==0||value<=c.voltageMax)){c.voltageMin=value;Serial.println("OK");return true;}
       if(op=="VMAX"&&number(arg,value)&&value>=0&&value<=6&&(value==0||c.voltageMin==0||value>=c.voltageMin)){c.voltageMax=value;Serial.println("OK");return true;}
-      if(op=="EXPECT"&&number(arg,value)&&value>=0&&value<=10){c.expected=value;Serial.println("OK");return true;}
+      if(op=="PROFILE"&&(arg=="AUTO"||arg=="MANUAL")){if(c.profileAuto!=(arg=="AUTO")){c.profileAuto=arg=="AUTO";invalidateProfile(c);}Serial.println("OK");return true;}
+      if(op=="EXPECT"&&number(arg,value)&&value>=0&&value<=10){c.profileAuto=false;invalidateProfile(c);c.expected=value;Serial.println("OK; manual expected watts");return true;}
     }
   }
-  Serial.println("Rejected. Commands: READ, SCAN, LOAD n ON/OFF, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, CURRENT n A, EXPECT n W, POWER n W, VMIN n V, VMAX n V, BUDGET W, AUTO, MANUAL, STOP");
+  Serial.println("Rejected. Commands: READ, SCAN, LOAD n ON/OFF, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, CURRENT n A, EXPECT n W, PROFILE n AUTO/MANUAL, POWER n W, VMIN n V, VMAX n V, BUDGET W, AUTO, MANUAL, STOP");
   return false;
 }
 void setup(){

@@ -44,3 +44,13 @@ test('v0.7 diagnostics and threshold commands',()=>{
 });
 
 test('prototype trip ceiling remains separate from configured limit',()=>{const p=packet();Object.assign(p.sensors[1],{max_current_a:5,bench_current_ceiling_a:.25,effective_current_limit_a:.25,fault:'bench_overcurrent'});const l=normalizeTelemetry(p).loads[1];assert.equal(l.maxCurrent,5);assert.equal(l.benchCurrent,.25);assert.equal(l.effectiveCurrent,.25);assert.equal(l.fault,'bench_overcurrent');});
+
+test('profile mode commands are bounded to three channels',()=>{
+  for(const c of ['PROFILE 1 AUTO','PROFILE 2 MANUAL','PROFILE 3 AUTO'])assert.equal(validControllerCommand(c),true);
+  for(const c of ['PROFILE 4 AUTO','PROFILE 2 ON','PROFILE 1 AUTO\nSTOP'])assert.equal(validControllerCommand(c),false);
+});
+test('learned profile is distinct from configured protection and model identity',()=>{
+  const p=packet();Object.assign(p.sensors[1],{profile_auto:true,profile_valid:true,profile_kind:'aml7361_like',profile_status:'learned',profile_voltage_v:5,profile_current_a:.06,profile_power_w:.30,expected_w:.36,max_current_a:5,bench_current_ceiling_a:.25});
+  const l=normalizeTelemetry(p).loads[1];assert.equal(l.profileAuto,true);assert.equal(l.profileKind,'aml7361_like');assert.equal(l.profilePower,.30);assert.equal(l.expectedWatts,.36);assert.equal(l.maxCurrent,5);assert.equal(l.benchCurrent,.25);
+  assert.equal(normalizeTelemetry(packet()).loads[0].profileAuto,null);
+});

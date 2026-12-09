@@ -29,8 +29,7 @@ inline int replacementVictim(const PriorityLoad *loads,int count,int higher,floa
   float reclaim=0;
   for(int i=0;i<count;i++)if(loads[i].enabled&&!loads[i].locked&&outranks(loads,higher,i))reclaim+=loads[i].watts;
   const float remaining=total-reclaim>0?total-reclaim:0;
-  if(remaining+loads[higher].restoreWatts>budget-.02f)return -1;
-  if(remaining>budget-.10f)return -1;
+  if(remaining+loads[higher].restoreWatts>budget)return -1;
   return lowestRunning(loads,count,higher);
 }
 

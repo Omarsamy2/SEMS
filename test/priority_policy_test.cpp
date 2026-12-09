@@ -12,6 +12,7 @@ int main(){
  assert(highestPending(p,3)==0);
  assert(replacementVictim(p,3,0,.52f,.70f)==2);
  assert(replacementVictim(p,3,0,.52f,.30f)==-1);
+ assert(replacementVictim(p,3,0,.52f,.36f)==2);
  p[2].locked=true;assert(replacementVictim(p,3,0,.52f,.70f)==1);
  p[1].locked=true;assert(replacementVictim(p,3,0,.52f,.70f)==-1);
  p[1].pending=true;p[1].priority=1;assert(highestPending(p,3)==0);

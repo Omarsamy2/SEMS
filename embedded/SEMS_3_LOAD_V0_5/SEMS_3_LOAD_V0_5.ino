@@ -51,7 +51,7 @@ struct Channel {
   float voltage=0,current=0,power=0,previousPower=0,peak=0;
   float limit=HARD_MAX_A, expected=0, wattLimit=0, voltageMin=0, voltageMax=0;
   float faultCurrent=0,faultVoltage=0,faultPower=0;
-  bool faultMeasured=false, configTrip=false;
+  bool faultMeasured=false, configTrip=false, correctionAuthorized=false;
   double wh=0;
   uint32_t changed=0, lowSince=0, testUntil=0;
   bool lowActive=false, disconnected=false, testing=false;
@@ -125,6 +125,7 @@ void trip(Channel &c,const char* reason){
   // A hard fault supersedes a previously recoverable configuration trip.
   if(c.fault[0]==0||(!configurable&&c.configTrip)){
     c.configTrip=configurable&&c.enabled&&c.wanted&&c.online&&fabsf(c.current)<=BENCH_MAX_A;
+    c.correctionAuthorized=false;
     c.fault=reason;c.faultMeasured=c.online;
     c.faultCurrent=c.current;c.faultVoltage=c.voltage;c.faultPower=c.power;
     Serial.printf("FAULT %s: %s, V=%.3f I=%.4f P=%.3f\n",c.name,reason,c.voltage,c.current,c.power);
@@ -137,7 +138,7 @@ void trip(Channel &c,const char* reason){
 }
 void stopAll(){
   automatic=false;over=false;recoveryPending=false;
-  for(auto &c:channels){output(c,false);c.wanted=false;c.shed=false;c.configTrip=false;}
+  for(auto &c:channels){output(c,false);c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;}
 }
 // Only a voltage excursion in AUTO is recoverable. Sensor loss, sampling gaps,
  // explicit STOP, and latched electrical faults require deliberate rearm.
@@ -207,11 +208,13 @@ void shedForBudget(int i,uint32_t now){
   lastBudgetSwitch=now;over=false;
   Serial.printf("BUDGET SHED %s: priority %u, total %.3f W, budget %.3f W\n",c.name,c.priority,total,budget);
 }
+void rearmCorrected(Channel &c);
 void manage(){
   nextShedChannel=0;overloadRemaining=0;
   if(!allOnline||!supplyReady){over=false;budgetState="supply_interlock";return;}
   if(!automatic){over=false;budgetState="manual";return;}
   uint32_t now=millis();
+  for(auto &c:channels)rearmCorrected(c);
   PriorityLoad plan[3];
   for(int i=0;i<3;i++){
     Channel &c=channels[i];
@@ -255,13 +258,13 @@ void manage(){
 }
 // Rearm only a requested load tripped solely by a user-configured threshold,
  // after that exact threshold is explicitly corrected. No periodic fault retries.
-void rearmCorrected(Channel &c,const char* changed){
-  if(!c.configTrip||!c.wanted||strcmp(c.fault,changed)!=0||!c.faultMeasured||
+void rearmCorrected(Channel &c){
+  if(!c.configTrip||!c.correctionAuthorized||!c.wanted||!c.faultMeasured||
      !allOnline||!supplyReady||!c.online||c.enabled||fabsf(c.current)>.005f||
      c.faultVoltage<SUPPLY_MIN_V||c.faultVoltage>SUPPLY_MAX_V||
      !correctedThreshold(fabsf(c.faultCurrent),c.faultPower,c.limit,c.wattLimit,BENCH_MAX_A))return;
   c.lastOnPower=fmaxf(c.lastOnPower,c.faultPower);
-  c.fault="";c.faultMeasured=false;c.configTrip=false;c.manualRestart=false;c.shed=true;
+  c.fault="";c.faultMeasured=false;c.configTrip=false;c.correctionAuthorized=false;c.manualRestart=false;c.shed=true;
   Serial.printf("CONFIG CORRECTED %s: queued for safe recovery\n",c.name);
 }
 String jsonBool(bool v){return v?"true":"false";}
@@ -320,7 +323,7 @@ bool command(String line){
   if(line=="READ"||line=="JSON"||line=="STATUS"){Serial.println(json());return true;}
   if(line=="SCAN"){sample();Serial.println(json());return true;}
   if(line=="AUTO"){sample();if(!supplyReady||!allOnline)return false;automatic=true;manage();Serial.println(automatic?"AUTO enabled; only requested loads eligible":"Supply not ready or sensor fault");return automatic;}
-  if(line=="MANUAL"){automatic=false;over=false;recoveryPending=false;for(auto &c:channels){if(c.shed||c.configTrip)c.wanted=false;c.shed=false;c.configTrip=false;}Serial.println("MANUAL; pending budget restorations cancelled");return true;}
+  if(line=="MANUAL"){automatic=false;over=false;recoveryPending=false;for(auto &c:channels){if(c.shed||c.configTrip)c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;}Serial.println("MANUAL; pending budget restorations cancelled");return true;}
   if(line.startsWith("PRIORITIES ")){
     String arg=line.substring(11);
     if(arg.length()==5&&arg[1]==' '&&arg[3]==' '){
@@ -350,11 +353,11 @@ bool command(String line){
     if(idText=="1"||idText=="2"||idText=="3"){
       Channel &c=channels[idText.toInt()-1];String arg=second<0?"":line.substring(second+1);
       float value;
-      if(op=="LOAD"&&arg=="OFF"){output(c,false);c.wanted=false;c.shed=false;c.configTrip=false;Serial.println("OK");return true;}
+      if(op=="LOAD"&&arg=="OFF"){output(c,false);c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;Serial.println("OK");return true;}
       if(op=="TEST"&&arg==""){sample();if(!supplyReady){Serial.println("Rejected: supply not ready");return false;}if(!automatic&&!c.enabled&&canEnable(c)){invalidateProfile(c);c.wanted=false;c.shed=false;output(c,true);c.testing=true;c.testUntil=millis()+TEST_MS;Serial.println("OK; 5 second test");return true;}}
       if(op=="LOAD"&&arg=="ON"){sample();if(!supplyReady){Serial.println("Rejected: supply not ready; check unswitched bus voltage");return false;}if(canEnable(c)){
         if(!c.enabled)invalidateProfile(c);c.testing=false;c.manualRestart=false;c.wanted=true;c.shed=false;output(c,true);Serial.println("OK");return true;}}
-      if(op=="CLEAR"&&arg==""){sample();if(allOnline&&c.online&&!c.enabled&&fabsf(c.current)<=0.005f&&(c.wattLimit==0||c.power<=c.wattLimit)){c.fault="";c.faultMeasured=false;c.configTrip=false;c.wanted=false;c.shed=false;Serial.println("OK; load remains OFF");return true;}}
+      if(op=="CLEAR"&&arg==""){sample();if(allOnline&&c.online&&!c.enabled&&fabsf(c.current)<=0.005f&&(c.wattLimit==0||c.power<=c.wattLimit)){c.fault="";c.faultMeasured=false;c.configTrip=false;c.correctionAuthorized=false;c.wanted=false;c.shed=false;Serial.println("OK; load remains OFF");return true;}}
       if(op=="LOCK"&&(arg=="ON"||arg=="OFF")){c.locked=arg=="ON";Serial.println("OK");return true;}
       if(op=="PRIORITY"&&(arg=="1"||arg=="2"||arg=="3")){
         int ranks[3]={channels[0].priority,channels[1].priority,channels[2].priority};
@@ -364,11 +367,11 @@ bool command(String line){
       }
       if(op=="CURRENT"&&number(arg,value)&&value>=0.01f&&value<=HARD_MAX_A){
         const bool relaxed=value>c.limit;c.limit=value;sample();
-        if(relaxed)rearmCorrected(c,"overcurrent");
+        if(relaxed&&c.configTrip&&strcmp(c.fault,"overcurrent")==0)c.correctionAuthorized=true;
         manage();Serial.println("OK");return true;}
       if(op=="POWER"&&number(arg,value)&&value>=0&&value<=2){
         const bool relaxed=c.wattLimit>0&&(value==0||value>c.wattLimit);c.wattLimit=value;sample();
-        if(relaxed)rearmCorrected(c,"power_limit");
+        if(relaxed&&c.configTrip&&strcmp(c.fault,"power_limit")==0)c.correctionAuthorized=true;
         manage();Serial.println("OK");return true;}
       if(op=="VMIN"&&number(arg,value)&&value>=0&&value<=6&&(value==0||c.voltageMax==0||value<=c.voltageMax)){c.voltageMin=value;Serial.println("OK");return true;}
       if(op=="VMAX"&&number(arg,value)&&value>=0&&value<=6&&(value==0||c.voltageMin==0||value>=c.voltageMin)){c.voltageMax=value;Serial.println("OK");return true;}

@@ -408,10 +408,10 @@ bool command(String line){
     if(sscanf(line.c_str(),"SCHEDULE %d %d %d %d %c",&id,&on,&start,&end,&extra)!=4||id<1||id>3||(on!=0&&on!=1)||!validWindow(start,end))return false;
     if(storageFault)return false;
     Channel &c=channels[id-1];DailyWindow &w=windows[id-1];
-    w.enabled=on;w.start=start;w.end=end;
+    const bool wasEnabled=w.enabled;w.enabled=on;w.start=start;w.end=end;
     // Enabling a daily window is an explicit request to operate this channel.
     if(on&&!c.fault[0]){c.wanted=true;c.manualRestart=false;c.shed=!c.enabled;}
-    if(!on){output(c,false);c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;}
+    if(!on&&wasEnabled){output(c,false);c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;}
     persistState();return !storageFault;
   }
   if(line.startsWith("RANKWINDOW ")){

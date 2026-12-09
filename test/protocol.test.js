@@ -82,3 +82,10 @@ test('atomic priority command rejects duplicate or out-of-range ranks',()=>{
  for(const c of ['PRIORITIES 2 1 3','PRIORITIES 3 2 1'])assert.equal(validControllerCommand(c),true);
  for(const c of ['PRIORITIES 1 1 3','PRIORITIES 4 2 1','PRIORITIES 1 2 3\nLOAD 1 ON'])assert.equal(validControllerCommand(c),false);
 });
+
+import { samePriorityOrder } from '../src/services/priorities.js';
+test('saved and live priorities compare by channel, not array order',()=>{
+ const a=defaultConfig('hardware').loads;assert.equal(samePriorityOrder(a,[...a].reverse()),true);
+ assert.equal(samePriorityOrder(a,swapPriority(a,1,2)),false);
+ assert.equal(samePriorityOrder(a,a.slice(0,2)),false);
+});

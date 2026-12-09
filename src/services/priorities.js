@@ -19,3 +19,12 @@ export function swapPriority(loads,id,target){
 export function priorityCommand(loads){
   return 'PRIORITIES '+[...normalizePriorities(loads)].sort((a,b)=>a.id-b.id).map(l=>l.priority).join(' ');
 }
+
+// Compare actual confirmed ranks by channel; do not normalize live telemetry.
+export function samePriorityOrder(a,b){
+  return Array.isArray(a)&&Array.isArray(b)&&a.length===3&&b.length===3&&
+    [1,2,3].every(id=>{
+      const x=a.find(l=>l.id===id),y=b.find(l=>l.id===id);
+      return !!x&&!!y&&Number.isInteger(x.priority)&&x.priority===y.priority;
+    });
+}

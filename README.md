@@ -75,3 +75,6 @@ Apply budget & enable AUTO sends BUDGETAUTO (0.1–10 W), an explicit atomic com
 
 ## v0.13 — Demo controls and unique priority ranks
 PRIORITY n rank atomically swaps the selected channel with the current owner of that rank. PRIORITIES a b c sets all three channel ranks in one command and rejects duplicates. The dashboard draft swaps ranks immediately, normalizes legacy duplicate saved configurations by channel order, and sends the full permutation on Apply all channel settings in MANUAL mode. Live priority edits update the Settings draft; Save configuration remains explicit. Overview includes live budget, AUTO, MANUAL, STOP ALL and priority order. No new automatic activation or safety threshold changes. Firmware v0.13 and backend restart required. Verify hardware before recording.
+
+## Dashboard v0.13.1 — Save priority synchronization
+Save configuration persists settings and sends only the atomic PRIORITIES command if the connected v0.13 controller has a different live priority order. Loads and Overview display confirmed telemetry. Offline saves or changed telemetry endpoints remain local and show a clear message; reconnect and save again. No automatic replay on connection and no current, power, lock, budget or ON commands as part of priority synchronization. Firmware remains v0.13.

@@ -99,3 +99,5 @@ test('clock and daily schedule command validation',()=>{
  assert.equal(validControllerCommand('RANKWINDOW 1 480 1080 3 1 2'),true);
  assert.equal(validControllerCommand('RANKWINDOW 1 480 1080 1 1 2'),false);
 });
+
+test('explicit inspected-fault recovery command is scoped to one channel',()=>{assert.equal(validControllerCommand('REARM 1'),true);assert.equal(validControllerCommand('REARM 4'),false);});

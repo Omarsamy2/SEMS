@@ -3,7 +3,7 @@ export function validControllerCommand(value){
   if(typeof value!=='string'||value.length>80||value.trim()!==value||/[\r\n]/.test(value))return false;
   if(/^PRIORITIES [123] [123] [123]$/.test(value))return new Set(value.split(' ').slice(1)).size===3;
   if(/^(AUTO|MANUAL|STOP)$/.test(value)||/^PROFILE [123] (AUTO|MANUAL)$/.test(value))return true;
-  if(/^(LOAD|LOCK) [123] (ON|OFF)$/.test(value)||/^CLEAR [123]$/.test(value)||/^PRIORITY [123] [123]$/.test(value))return true;
+  if(/^(LOAD|LOCK) [123] (ON|OFF)$/.test(value)||/^(CLEAR|REARM) [123]$/.test(value)||/^PRIORITY [123] [123]$/.test(value))return true;
   if(/^CLOCK \d{10}$/.test(value)){const n=Number(value.slice(6));return n>=1704067200&&n<=4102444800;}
   const schedule=value.match(/^SCHEDULE [123] [01] (\d{1,4}) (\d{1,4})$/);
   if(schedule){const a=Number(schedule[1]),b=Number(schedule[2]);return a<1440&&b<1440&&a!==b;}

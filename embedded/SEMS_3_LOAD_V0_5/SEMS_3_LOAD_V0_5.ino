@@ -197,7 +197,8 @@ void trip(Channel &c,const char* reason){
     Serial.printf("FAULT %s: %s, V=%.3f I=%.4f P=%.3f\n",c.name,reason,c.voltage,c.current,c.power);
   }
   output(c,false);
-  if(!c.configTrip)c.wanted=false;
+  // Remember the request even for a hard fault, but keep it latched until inspected.
+  if(!c.wanted)c.correctionAuthorized=false;
   c.shed=false;
   // Preserve the pre-trip estimate for budget admission after a corrected setting.
   resetProfileWindow(c);persistState();
@@ -205,6 +206,7 @@ void trip(Channel &c,const char* reason){
 void stopAll(){
   automatic=false;over=false;recoveryPending=false;
   for(auto &c:channels){output(c,false);c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;}
+  for(auto &w:windows)w.enabled=false;
   persistState();
 }
 // Only a voltage excursion in AUTO is recoverable. Sensor loss, sampling gaps,
@@ -420,12 +422,12 @@ bool command(String line){
   if(line=="PING"){Serial.println("PONG");return true;}
   if(line=="START"){stream=true;return true;}
   if(line=="PAUSE"){stream=false;return true;}
-  if(line=="HELP"){Serial.println("PING, READ, SCAN, START, PAUSE, LOAD n ON/OFF, TEST n, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, PRIORITIES a b c, CURRENT n A, EXPECT n W, PROFILE n AUTO/MANUAL, POWER n W, VMIN n V, VMAX n V, BUDGET W, BUDGETAUTO W, RATE, AUTO, MANUAL, STOP");return true;}
+  if(line=="HELP"){Serial.println("PING, READ, SCAN, START, PAUSE, LOAD n ON/OFF, TEST n, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, PRIORITIES a b c, CLOCK epoch, SCHEDULE id enabled start end, RANKWINDOW enabled start end a b c, REARM n, CURRENT n A, EXPECT n W, PROFILE n AUTO/MANUAL, POWER n W, VMIN n V, VMAX n V, BUDGET W, BUDGETAUTO W, RATE, AUTO, MANUAL, STOP");return true;}
   if(line=="STOP"){stream=false;stopAll();Serial.println("All outputs OFF");return true;}
   if(line=="READ"||line=="JSON"||line=="STATUS"){Serial.println(json());return true;}
   if(line=="SCAN"){sample();Serial.println(json());return true;}
   if(line=="AUTO"){sample();if(storageFault||!supplyReady||!allOnline)return false;automatic=true;manage();Serial.println(automatic?"AUTO enabled; only requested loads eligible":"Supply not ready or sensor fault");return automatic;}
-  if(line=="MANUAL"){automatic=false;over=false;recoveryPending=false;for(auto &c:channels){if(c.shed||c.configTrip)c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;}Serial.println("MANUAL; pending budget restorations cancelled");return true;}
+  if(line=="MANUAL"){automatic=false;over=false;recoveryPending=false;for(auto &c:channels){if(c.shed||c.fault[0])c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;}Serial.println("MANUAL; pending budget restorations cancelled");return true;}
   if(line.startsWith("PRIORITIES ")){
     String arg=line.substring(11);
     if(arg.length()==5&&arg[1]==' '&&arg[3]==' '){
@@ -458,7 +460,14 @@ bool command(String line){
       if(op=="LOAD"&&arg=="OFF"){windows[idText.toInt()-1].enabled=false;output(c,false);c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;Serial.println("OK");return true;}
       if(op=="TEST"&&arg==""){sample();if(!supplyReady){Serial.println("Rejected: supply not ready");return false;}if(!automatic&&!c.enabled&&canEnable(c)){invalidateProfile(c);c.wanted=false;c.shed=false;output(c,true);c.testing=true;c.testUntil=millis()+TEST_MS;Serial.println("OK; 5 second test");return true;}}
       if(op=="LOAD"&&arg=="ON"){sample();if(!supplyReady){Serial.println("Rejected: supply not ready; check unswitched bus voltage");return false;}if(canEnable(c)){
-        if(storageFault)return false;if(!c.enabled)invalidateProfile(c);c.testing=false;c.manualRestart=false;c.wanted=true;c.shed=false;if(automatic&&!scheduleAllows(idText.toInt()-1,localMinute()))c.shed=true;else output(c,true);Serial.println("OK");return true;}}
+        if(storageFault)return false;if(!c.enabled)invalidateProfile(c);c.testing=false;c.manualRestart=false;c.wanted=true;c.shed=false;if(automatic&&(!scheduleAllows(idText.toInt()-1,localMinute())||(rankWindow.enabled&&localMinute()<0)))c.shed=true;else output(c,true);Serial.println("OK");return true;}}
+      if(op=="REARM"&&arg==""){
+        sample();
+        if(storageFault||!automatic||!supplyReady||!allOnline||!c.online||c.enabled||!c.wanted||!c.fault[0]||fabsf(c.current)>.005f||(c.wattLimit>0&&c.power>c.wattLimit))return false;
+        // Explicit operator confirmation after inspecting the circuit. No repeated retries.
+        c.fault="";c.faultMeasured=false;c.configTrip=false;c.correctionAuthorized=false;c.manualRestart=false;c.shed=true;
+        persistState();return !storageFault;
+      }
       if(op=="CLEAR"&&arg==""){sample();if(allOnline&&c.online&&!c.enabled&&fabsf(c.current)<=0.005f&&(c.wattLimit==0||c.power<=c.wattLimit)){c.fault="";c.faultMeasured=false;c.configTrip=false;c.correctionAuthorized=false;c.wanted=false;c.shed=false;Serial.println("OK; load remains OFF");return true;}}
       if(op=="LOCK"&&(arg=="ON"||arg=="OFF")){c.locked=arg=="ON";Serial.println("OK");return true;}
       if(op=="PRIORITY"&&(arg=="1"||arg=="2"||arg=="3")){

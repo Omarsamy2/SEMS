@@ -16,6 +16,10 @@ int main(){
  p[1].locked=true;assert(replacementVictim(p,3,0,.52f,.70f)==-1);
  p[1].pending=true;p[1].priority=1;assert(highestPending(p,3)==0);
  p[0].pending=false;assert(highestPending(p,3)==1);
+ assert(correctedThreshold(.10f,.50f,.15f,0,.25f));
+ assert(!correctedThreshold(.26f,1.30f,5,0,.25f));
+ assert(!correctedThreshold(.10f,.50f,.09f,0,.25f));
+ assert(!correctedThreshold(.10f,.50f,.15f,.40f,.25f));
  assert(canRestore(.03f,.05f,.10f));assert(!canRestore(.07f,.04f,.10f));
  PriorityLoad q[3]={{2,true,false,false,.05f,.06f},{1,false,false,true,0,.06f},{3,false,false,false,0,0}};
  assert(replacementVictim(q,3,1,.05f,.10f)==0);

@@ -23,6 +23,10 @@ inline int highestPending(const PriorityLoad *loads,int count){
   return candidate;
 }
 // Use a small proportional margin for sub-watt prototypes; retain conservative estimates.
+// A corrected user limit may rearm only below the independent bench ceiling.
+inline bool correctedThreshold(float amps,float watts,float limit,float powerLimit,float bench){
+  return amps>=0&&watts>=0&&amps<=limit&&amps<bench&&(powerLimit==0||watts<=powerLimit);
+}
 inline float restoreMargin(float budget){return budget*.05f<.02f?budget*.05f:.02f;}
 inline bool canRestore(float total,float need,float budget){return need>0&&total+need<=budget-restoreMargin(budget);}
 // Return one lower-priority victim only if releasing sufficient lower-priority

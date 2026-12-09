@@ -57,3 +57,6 @@ inline bool swapRank(int (&ranks)[3],int index,int target){
 
 inline bool validWindow(int start,int end){return start>=0&&start<1440&&end>=0&&end<1440&&start!=end;}
 inline bool inDailyWindow(int minute,int start,int end){return minute>=0&&minute<1440&&validWindow(start,end)&&(start<end?(minute>=start&&minute<end):(minute>=start||minute<end));}
+
+// Enabled schedules act as an exclusive output permission, even in MANUAL.
+inline bool schedulePermitsOutput(bool enabled,int minute,int start,int end){return !enabled||inDailyWindow(minute,start,end);}

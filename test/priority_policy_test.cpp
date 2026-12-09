@@ -20,6 +20,7 @@ int main(){
  assert(!correctedThreshold(.26f,1.30f,5,0,.25f));
  assert(!correctedThreshold(.10f,.50f,.09f,0,.25f));
  assert(!correctedThreshold(.10f,.50f,.15f,.40f,.25f));
+ assert(schedulePermitsOutput(true,759,720,760));assert(!schedulePermitsOutput(true,760,720,760));assert(!schedulePermitsOutput(true,761,720,760));assert(!schedulePermitsOutput(true,-1,720,760));assert(schedulePermitsOutput(false,760,720,760));assert(schedulePermitsOutput(true,1439,1320,360));assert(!schedulePermitsOutput(true,360,1320,360));
  assert(validWindow(480,1080));assert(!validWindow(480,480));assert(!validWindow(1440,0));
  assert(inDailyWindow(480,480,1080));assert(!inDailyWindow(1080,480,1080));assert(inDailyWindow(1380,1320,360));assert(inDailyWindow(120,1320,360));assert(!inDailyWindow(720,1320,360));assert(!inDailyWindow(-1,1320,360));
  assert(canRestore(.03f,.05f,.10f));assert(!canRestore(.07f,.04f,.10f));

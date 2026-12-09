@@ -53,7 +53,7 @@ struct DailyWindow { bool enabled=false; int start=480,end=1080; };
 DailyWindow windows[3],rankWindow;
 int baseRanks[3]={1,2,3},timedRanks[3]={1,2,3};
 int localMinute(){time_t t=time(nullptr);if(t<1704067200)return -1;struct tm v;localtime_r(&t,&v);return v.tm_hour*60+v.tm_min;}
-bool scheduleAllows(int i,int minute){return !windows[i].enabled||(minute>=0&&inDailyWindow(minute,windows[i].start,windows[i].end));}
+bool scheduleAllows(int i,int minute){return schedulePermitsOutput(windows[i].enabled,minute,windows[i].start,windows[i].end);}
 void persistState();
 struct Channel {
   uint8_t address,pin,priority;
@@ -183,8 +183,26 @@ void learnProfile(Channel &c,uint32_t now){
   }else{invalidateProfile(c);}
   resetProfileWindow(c);
 }
+// Every energizing path (manual, scheduled, test, recovery) passes this gate.
 void output(Channel &c,bool on){
-  if(c.enabled!=on){digitalWrite(c.pin,on?HIGH:LOW);c.enabled=on;c.changed=millis();c.lowActive=false;c.disconnected=false;resetProfileWindow(c);if(!on)c.testing=false;}
+  const int i=int(&c-channels);
+  if(on&&(!scheduleAllows(i,localMinute())||storageFault))on=false;
+  // Always drive LOW when commanded off, even if the cached state was already OFF.
+  if(!on)digitalWrite(c.pin,LOW);
+  if(c.enabled!=on){if(on)digitalWrite(c.pin,HIGH);c.enabled=on;c.changed=millis();c.lowActive=false;c.disconnected=false;resetProfileWindow(c);if(!on)c.testing=false;}
+}
+bool enforceScheduleOff(){
+  const int minute=localMinute();
+  bool changed=false;
+  for(int i=0;i<3;i++){
+    Channel &c=channels[i];
+    if(!scheduleAllows(i,minute)){
+      const bool wasOn=c.enabled;
+      output(c,false);c.shed=c.wanted&&!c.fault[0];
+      if(wasOn){changed=true;lastBudgetSwitch=millis();Serial.printf("SCHEDULE OFF %s: local minute %d, end %d\n",c.name,minute,windows[i].end);}
+    }
+  }
+  return changed;
 }
 void trip(Channel &c,const char* reason){
   const bool configurable=strcmp(reason,"overcurrent")==0||strcmp(reason,"power_limit")==0;
@@ -293,19 +311,21 @@ float restoreNeed(Channel &c){
 void rearmCorrected(Channel &c);
 void manage(){
   nextShedChannel=0;overloadRemaining=0;
+  // OFF is unconditional and independent of AUTO, budget, lock, or recovery.
+  const bool scheduleStopped=enforceScheduleOff();
   if(!allOnline||!supplyReady){over=false;budgetState="supply_interlock";return;}
   if(!automatic||storageFault){over=false;budgetState="manual";return;}
   uint32_t now=millis();
   const int minute=localMinute();
   const bool timed=rankWindow.enabled&&minute>=0&&inDailyWindow(minute,rankWindow.start,rankWindow.end);
-  bool switchedOff=false;
+  bool switchedOff=scheduleStopped;
   for(int i=0;i<3;i++){
     Channel &c=channels[i];c.priority=timed?timedRanks[i]:baseRanks[i];
-    if(c.enabled&&(!scheduleAllows(i,minute)||(rankWindow.enabled&&minute<0))){
+    if(c.enabled&&rankWindow.enabled&&minute<0){
       output(c,false);c.shed=c.wanted;lastBudgetSwitch=now;switchedOff=true;
-      Serial.printf("SCHEDULE OFF %s: %s\n",c.name,minute<0?"clock unavailable":"outside ON window");
     }
     rearmCorrected(c);
+    if(windows[i].enabled&&c.wanted&&!c.enabled&&!c.fault[0])c.shed=true;
   }
   if(switchedOff)return; // measure again before admitting another load
   if(rankWindow.enabled&&minute<0){budgetState="waiting_clock";return;}
@@ -367,9 +387,9 @@ const char* scheduleStatus(int i,int minute){
   Channel &c=channels[i];
   if(!windows[i].enabled)return "disabled";
   if(storageFault)return "storage_fault";
-  if(!automatic)return "paused_manual";
   if(minute<0)return "waiting_clock";
   if(!scheduleAllows(i,minute))return "scheduled_off";
+  if(!automatic)return "paused_manual";
   if(c.fault[0])return "fault";
   if(!supplyReady||!allOnline)return "waiting_supply";
   if(c.enabled)return "on";
@@ -379,7 +399,7 @@ const char* scheduleStatus(int i,int minute){
 }
 String jsonBool(bool v){return v?"true":"false";}
 String json(){
-  String s="{\"firmware\":\"0.13-3load-r5\",\"uptime_ms\":"+String(millis());
+  String s="{\"firmware\":\"0.13-3load-r6\",\"uptime_ms\":"+String(millis());
   s+=",\"control_enabled\":"+jsonBool(strlen(SEMS_CONTROL_TOKEN)>=24)+",\"tariff\":"+String(rate,4);
   double wh=0;for(auto &c:channels)wh+=c.wh;
   s+=",\"energy_wh\":"+String(wh,6)+",\"energy_kwh\":"+String(wh/1000.0,9)+",\"energy_cost\":"+String(wh/1000.0*rate,8);
@@ -387,7 +407,7 @@ String json(){
   s+=",\"sensor_fault\":"+jsonBool(!allOnline)+",\"total_power_w\":"+(allOnline?String(total,3):String("null"));
   s+=",\"supply_ready\":"+jsonBool(supplyReady)+",\"supply_state\":\""+String(supplyState)+"\",\"restart_reason\":\""+String(restartReason)+"\",\"power_interruptions\":"+String(powerInterruptions);
   s+=",\"auto_recovery_pending\":"+jsonBool(recoveryPending);
-  s+=",\"clock_epoch\":"+String((unsigned long)time(nullptr))+",\"clock_valid\":"+jsonBool(localMinute()>=0)+",\"storage_fault\":"+jsonBool(storageFault);
+  s+=",\"clock_epoch\":"+String((unsigned long)time(nullptr))+",\"clock_valid\":"+jsonBool(localMinute()>=0)+",\"clock_local_minute\":"+String(localMinute())+",\"storage_fault\":"+jsonBool(storageFault);
   s+=",\"priority_window\":{\"enabled\":"+jsonBool(rankWindow.enabled)+",\"start\":"+String(rankWindow.start)+",\"end\":"+String(rankWindow.end)+",\"ranks\":["+String(timedRanks[0])+","+String(timedRanks[1])+","+String(timedRanks[2])+"]}";
   s+=",\"budget_state\":\""+String(!supplyReady?"supply_interlock":automatic?budgetState:"manual")+"\"";
   s+=",\"next_shed_channel\":"+String(nextShedChannel)+",\"overload_remaining_ms\":"+String(overloadRemaining);
@@ -432,7 +452,10 @@ bool command(String line){
   if(line.startsWith("CLOCK ")){
     unsigned long epoch=0;char extra;
     if(sscanf(line.c_str(),"CLOCK %lu %c",&epoch,&extra)!=1||epoch<1704067200UL||epoch>4102444800UL)return false;
-    struct timeval tv{(time_t)epoch,0};return settimeofday(&tv,nullptr)==0;
+    setenv("TZ",LOCAL_TZ,1);tzset();
+    struct timeval tv{(time_t)epoch,0};
+    if(settimeofday(&tv,nullptr)!=0)return false;
+    enforceScheduleOff();return true;
   }
   if(line.startsWith("SCHEDULE ")){
     int id,on,start,end;char extra;
@@ -443,6 +466,8 @@ bool command(String line){
     // Enabling a daily window is an explicit request to operate this channel.
     if(on&&!c.fault[0]){c.wanted=true;c.manualRestart=false;c.shed=!c.enabled;}
     if(!on&&wasEnabled){output(c,false);c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;}
+    // Apply the new OFF window immediately, before acknowledgement or flash write.
+    enforceScheduleOff();
     persistState();return !storageFault;
   }
   if(line.startsWith("RANKWINDOW ")){
@@ -489,9 +514,9 @@ bool command(String line){
       Channel &c=channels[idText.toInt()-1];String arg=second<0?"":line.substring(second+1);
       float value;
       if(op=="LOAD"&&arg=="OFF"){windows[idText.toInt()-1].enabled=false;output(c,false);c.wanted=false;c.shed=false;c.configTrip=false;c.correctionAuthorized=false;Serial.println("OK");return true;}
-      if(op=="TEST"&&arg==""){sample();if(!supplyReady){Serial.println("Rejected: supply not ready");return false;}if(!automatic&&!c.enabled&&canEnable(c)){invalidateProfile(c);c.wanted=false;c.shed=false;output(c,true);c.testing=true;c.testUntil=millis()+TEST_MS;Serial.println("OK; 5 second test");return true;}}
+      if(op=="TEST"&&arg==""){sample();if(!supplyReady){Serial.println("Rejected: supply not ready");return false;}if(!automatic&&!c.enabled&&canEnable(c)&&scheduleAllows(idText.toInt()-1,localMinute())){invalidateProfile(c);c.wanted=false;c.shed=false;output(c,true);c.testing=true;c.testUntil=millis()+TEST_MS;Serial.println("OK; 5 second test");return true;}}
       if(op=="LOAD"&&arg=="ON"){sample();if(!supplyReady){Serial.println("Rejected: supply not ready; check unswitched bus voltage");return false;}if(canEnable(c)){
-        if(storageFault)return false;if(!c.enabled)invalidateProfile(c);c.testing=false;c.manualRestart=false;c.wanted=true;c.shed=false;if(automatic&&(!scheduleAllows(idText.toInt()-1,localMinute())||(rankWindow.enabled&&localMinute()<0)))c.shed=true;else output(c,true);Serial.println("OK");return true;}}
+        if(storageFault)return false;if(!c.enabled)invalidateProfile(c);c.testing=false;c.manualRestart=false;c.wanted=true;c.shed=false;if(!scheduleAllows(idText.toInt()-1,localMinute())||(automatic&&rankWindow.enabled&&localMinute()<0))c.shed=true;else output(c,true);Serial.println("OK");return true;}}
       if(op=="REARM"&&arg==""){
         sample();
         if(storageFault||!automatic||!supplyReady||!allOnline||!c.online||c.enabled||!c.wanted||!c.fault[0]||fabsf(c.current)>.005f||(c.wattLimit>0&&c.power>c.wattLimit))return false;
@@ -541,7 +566,7 @@ void setup(){
     WiFi.mode(WIFI_AP);apMode=WiFi.softAP("SEMS-Prototype",SEMS_AP_PASSWORD);
     if(apMode){server.begin();serverStarted=true;Serial.print("http://");Serial.print(WiFi.softAPIP());Serial.println("/api/telemetry");}
   }
-  Serial.println("SEMS v0.13-r5 ready; outputs initially OFF; saved AUTO requests resume after checks. READ for telemetry.");
+  Serial.println("SEMS v0.13-r6 ready; outputs initially OFF; saved AUTO requests resume after checks. READ for telemetry.");
 }
 void loop(){
   static String buffer;static bool overflow=false;
@@ -550,6 +575,8 @@ void loop(){
     char c=Serial.read();if(c=='\r'||c=='\n'){if(!overflow&&buffer.length()){if(command(buffer))persistState();sample();manage();}buffer="";overflow=false;}
     else if(buffer.length()<100&&!overflow)buffer+=c;else overflow=true;
   }
+  // Check clock boundaries even when sampling or the network is not due.
+  enforceScheduleOff();
   if(millis()-sampleAt>=SAMPLE_MS){sample();manage();}
   if(stream&&millis()-reportAt>=REPORT_MS){reportAt=millis();Serial.println(json());}
   if(apMode)server.handleClient();

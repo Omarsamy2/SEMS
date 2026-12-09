@@ -22,6 +22,9 @@ inline int highestPending(const PriorityLoad *loads,int count){
     (candidate<0||outranks(loads,i,candidate)))candidate=i;
   return candidate;
 }
+// Use a small proportional margin for sub-watt prototypes; retain conservative estimates.
+inline float restoreMargin(float budget){return budget*.05f<.02f?budget*.05f:.02f;}
+inline bool canRestore(float total,float need,float budget){return need>0&&total+need<=budget-restoreMargin(budget);}
 // Return one lower-priority victim only if releasing sufficient lower-priority
 // capacity could admit the higher-priority pending load. Re-measure after each.
 inline int replacementVictim(const PriorityLoad *loads,int count,int higher,float total,float budget){
@@ -29,8 +32,7 @@ inline int replacementVictim(const PriorityLoad *loads,int count,int higher,floa
   float reclaim=0;
   for(int i=0;i<count;i++)if(loads[i].enabled&&!loads[i].locked&&outranks(loads,higher,i))reclaim+=loads[i].watts;
   const float remaining=total-reclaim>0?total-reclaim:0;
-  if(remaining+loads[higher].restoreWatts>budget-.02f)return -1;
-  if(remaining>budget-.10f)return -1;
+  if(!canRestore(remaining,loads[higher].restoreWatts,budget))return -1;
   return lowestRunning(loads,count,higher);
 }
 

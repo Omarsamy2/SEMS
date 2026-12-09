@@ -101,3 +101,5 @@ test('clock and daily schedule command validation',()=>{
 });
 
 test('explicit inspected-fault recovery command is scoped to one channel',()=>{assert.equal(validControllerCommand('REARM 1'),true);assert.equal(validControllerCommand('REARM 4'),false);});
+
+test('daily schedule telemetry reports the actual switching state and restore estimate',()=>{const p=packet();p.sensors[0].schedule={enabled:true,start:720,end:780,status:'scheduled_off'};p.sensors[0].restore_estimate_w=.32;const n=normalizeTelemetry(p);assert.equal(n.loads[0].schedule.status,'scheduled_off');assert.equal(n.loads[0].restoreEstimate,.32);});

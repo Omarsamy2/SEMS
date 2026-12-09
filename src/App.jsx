@@ -137,9 +137,13 @@ export default function App() {
         if(!reply.ok||!result.ok){if(result.telemetry){const actual=normalizeTelemetry(result.telemetry);if(actual){setController(actual);setLoads(actual.loads);loadsRef.current=actual.loads;}}throw new Error(result.error||'Command rejected');}
         const parsed=normalizeTelemetry(result.telemetry);
         if(!parsed)throw new Error('Invalid command response');
+        setController(parsed);setLimit(parsed.limit);limitRef.current=parsed.limit;setLoads(parsed.loads);loadsRef.current=parsed.loads;
         if(command.startsWith('CLOCK ')){
           const epoch=Number(command.split(' ')[1]);
           if(!parsed.clockValid||!Number.isFinite(parsed.clockEpoch)||Math.abs(parsed.clockEpoch-epoch)>5)throw new Error('ESP32 clock synchronization not confirmed');
+          const fields=new Intl.DateTimeFormat('en-US',{timeZone:'America/Indiana/Indianapolis',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(parsed.clockEpoch*1000));
+          const local=Number(fields.find(x=>x.type==='hour').value)*60+Number(fields.find(x=>x.type==='minute').value);
+          if(parsed.clockLocalMinute!==local&&parsed.clockLocalMinute!==(local+1)%1440)throw new Error('ESP32 local time zone mismatch; schedule not confirmed');
         }
         if(command.startsWith('SCHEDULE ')){
           const [,id,en,start,end]=command.split(' ').map(Number),l=parsed.loads.find(x=>x.id===id),w=l?.schedule;
@@ -147,9 +151,9 @@ export default function App() {
           const m=parsed.clockLocalMinute,valid=Number.isInteger(m)&&m>=0&&m<1440;
           const inside=valid&&(start<end?m>=start&&m<end:m>=start||m<end);
           if(en&&!inside&&l.enabled!==false)throw new Error('Channel '+id+' did not switch OFF as scheduled');
+          if(en&&!inside&&l.offCurrentWarning)throw new Error('Channel '+id+' GPIO is OFF but current remains; inspect MOSFET wiring');
         }
         if(command.startsWith('PRIORITIES ')&&!samePriorityOrder(parsed.loads.map(l=>({...l,priority:l.basePriority??l.priority})),command.split(' ').slice(1).map((p,i)=>({id:i+1,priority:Number(p)}))))throw new Error('Priority acknowledgement mismatch');
-        setController(parsed);setLimit(parsed.limit);limitRef.current=parsed.limit;setLoads(parsed.loads);loadsRef.current=parsed.loads;
         if(/^PRIORIT(?:Y|IES) /.test(command)){
           setDraft(d=>({...d,loads:d.loads.map(l=>({...l,priority:parsed.loads.find(r=>r.id===l.id)?.basePriority??parsed.loads.find(r=>r.id===l.id)?.priority??l.priority}))}));
           log('Priority order updated: '+parsed.loads.slice().sort((a,b)=>a.priority-b.priority).map(l=>'Channel '+l.id).join(' → '));
@@ -189,7 +193,7 @@ export default function App() {
     }catch{window.alert('Settings not saved: database unavailable.');}
     finally{saveLock.current=false;setSaving(false);}
   };
-  const editLoad=(id,key,value)=>setDraft(d=>({...d,loads:key==='priority'?swapPriority(d.loads,id,value):d.loads.map(l=>l.id===id?{...l,...((key==='start'||key==='end')?{enabled:true}:{}),[key]:value}:l)}));
+  const editLoad=(id,key,value)=>setDraft(d=>({...d,loads:key==='priority'?swapPriority(d.loads,id,value):d.loads.map(l=>l.id===id?{...l,[key]:value}:l)}));
   const stale=mode==='hardware'&&(connection!=='ESP32 connected'||!lastSample||clock-lastSample>8000);
   const incomplete=mode==='hardware'&&loads.some(l=>l.online===false);
   const watts = sumPower(loads);
@@ -225,7 +229,7 @@ export default function App() {
   const schedule=scheduleDraft??scheduleLive();
   const timeText=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
   const minuteValue=v=>{const [h,m]=v.split(':').map(Number);return h*60+m;};
-  const changeSchedule=(id,key,value)=>setScheduleDraft(old=>{const d=old??scheduleLive();return {...d,loads:d.loads.map(l=>l.id===id?{...l,[key]:value}:l)};});
+  const changeSchedule=(id,key,value)=>setScheduleDraft(old=>{const d=old??scheduleLive();return {...d,loads:d.loads.map(l=>l.id===id?{...l,...((key==='start'||key==='end')?{enabled:true}:{}),[key]:value}:l)};});
   const changeRankWindow=(key,value)=>setScheduleDraft(old=>{const d=old??scheduleLive();return {...d,priority:{...d.priority,[key]:value}};});
   const swapTimedRank=(i,v)=>{const r=[...schedule.priority.ranks],j=r.indexOf(v);[r[i],r[j]]=[r[j],r[i]];changeRankWindow('ranks',r);};
   const windowValid=w=>Number.isInteger(w.start)&&Number.isInteger(w.end)&&w.start>=0&&w.start<1440&&w.end>=0&&w.end<1440&&w.start!==w.end;

@@ -1,4 +1,8 @@
 #pragma once
+
+// Arduino inserts generated .ino function prototypes after the includes.
+// Declare the custom parameter type before those prototypes are encountered.
+struct Channel;
 // Pure, deterministic priority policy. Smaller rank and channel index win.
 struct PriorityLoad {
   int priority;

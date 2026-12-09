@@ -11,7 +11,7 @@ const char* WIFI_SSID = "";
 const char* WIFI_PASSWORD = "";
 #endif
 
-// SEMS v0.12: confirmed GPIO4/5/6 wiring. Low-voltage DC prototype only.
+// SEMS v0.13: confirmed GPIO4/5/6 wiring. Low-voltage DC prototype only.
 #ifndef SEMS_CONTROL_TOKEN
 #define SEMS_CONTROL_TOKEN ""
 #endif
@@ -225,7 +225,7 @@ void manage(){
 }
 String jsonBool(bool v){return v?"true":"false";}
 String json(){
-  String s="{\"firmware\":\"0.12-3load\",\"uptime_ms\":"+String(millis());
+  String s="{\"firmware\":\"0.13-3load\",\"uptime_ms\":"+String(millis());
   s+=",\"control_enabled\":"+jsonBool(strlen(SEMS_CONTROL_TOKEN)>=24)+",\"tariff\":"+String(rate,4);
   double wh=0;for(auto &c:channels)wh+=c.wh;
   s+=",\"energy_wh\":"+String(wh,6)+",\"energy_kwh\":"+String(wh/1000.0,9)+",\"energy_cost\":"+String(wh/1000.0*rate,8);
@@ -273,12 +273,23 @@ bool command(String line){
   if(line=="PING"){Serial.println("PONG");return true;}
   if(line=="START"){stream=true;return true;}
   if(line=="PAUSE"){stream=false;return true;}
-  if(line=="HELP"){Serial.println("PING, READ, SCAN, START, PAUSE, LOAD n ON/OFF, TEST n, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, CURRENT n A, EXPECT n W, PROFILE n AUTO/MANUAL, POWER n W, VMIN n V, VMAX n V, BUDGET W, BUDGETAUTO W, RATE, AUTO, MANUAL, STOP");return true;}
+  if(line=="HELP"){Serial.println("PING, READ, SCAN, START, PAUSE, LOAD n ON/OFF, TEST n, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, PRIORITIES a b c, CURRENT n A, EXPECT n W, PROFILE n AUTO/MANUAL, POWER n W, VMIN n V, VMAX n V, BUDGET W, BUDGETAUTO W, RATE, AUTO, MANUAL, STOP");return true;}
   if(line=="STOP"){stream=false;stopAll();Serial.println("All outputs OFF");return true;}
   if(line=="READ"||line=="JSON"||line=="STATUS"){Serial.println(json());return true;}
   if(line=="SCAN"){sample();Serial.println(json());return true;}
   if(line=="AUTO"){sample();automatic=allOnline&&supplyReady;manage();Serial.println(automatic?"AUTO enabled; only requested loads eligible":"Supply not ready or sensor fault");return automatic;}
   if(line=="MANUAL"){automatic=false;over=false;for(auto &c:channels){if(c.shed)c.wanted=false;c.shed=false;}Serial.println("MANUAL; pending budget restorations cancelled");return true;}
+  if(line.startsWith("PRIORITIES ")){
+    String arg=line.substring(11);
+    if(arg.length()==5&&arg[1]==' '&&arg[3]==' '){
+      int a=arg[0]-'0',b=arg[2]-'0',c=arg[4]-'0';
+      if(validRanks(a,b,c)){
+        channels[0].priority=a;channels[1].priority=b;channels[2].priority=c;
+        Serial.printf("PRIORITIES %d %d %d\n",a,b,c);return true;
+      }
+    }
+    Serial.println("Rejected: priorities must be unique 1, 2, 3");return false;
+  }
   if(line.startsWith("BUDGETAUTO ")||line.startsWith("BUDGET ")){
     bool enableAuto=line.startsWith("BUDGETAUTO ");float v;
     if(number(line.substring(enableAuto?11:7),v)&&v>=0.10f&&v<=10.0f){
@@ -303,7 +314,12 @@ bool command(String line){
         if(!c.enabled)invalidateProfile(c);c.testing=false;c.manualRestart=false;c.wanted=true;c.shed=false;output(c,true);Serial.println("OK");return true;}}
       if(op=="CLEAR"&&arg==""){sample();if(allOnline&&c.online&&!c.enabled&&fabsf(c.current)<=0.005f&&(c.wattLimit==0||c.power<=c.wattLimit)){c.fault="";c.faultMeasured=false;Serial.println("OK; load remains OFF");return true;}}
       if(op=="LOCK"&&(arg=="ON"||arg=="OFF")){c.locked=arg=="ON";Serial.println("OK");return true;}
-      if(op=="PRIORITY"&&(arg=="1"||arg=="2"||arg=="3")){c.priority=arg.toInt();Serial.println("OK");return true;}
+      if(op=="PRIORITY"&&(arg=="1"||arg=="2"||arg=="3")){
+        int ranks[3]={channels[0].priority,channels[1].priority,channels[2].priority};
+        if(!swapRank(ranks,idText.toInt()-1,arg.toInt()))return false;
+        for(int i=0;i<3;i++)channels[i].priority=ranks[i];
+        Serial.printf("PRIORITIES %d %d %d\n",ranks[0],ranks[1],ranks[2]);return true;
+      }
       if(op=="CURRENT"&&number(arg,value)&&value>=0.01f&&value<=HARD_MAX_A){c.limit=value;if(c.online&&fabsf(c.current)>c.limit)trip(c,"overcurrent");else if(c.online&&fabsf(c.current)>BENCH_MAX_A)trip(c,"bench_overcurrent");Serial.println("OK");return true;}
       if(op=="POWER"&&number(arg,value)&&value>=0&&value<=2){c.wattLimit=value;if(c.online&&value>0&&c.power>value)trip(c,"power_limit");Serial.println("OK");return true;}
       if(op=="VMIN"&&number(arg,value)&&value>=0&&value<=6&&(value==0||c.voltageMax==0||value<=c.voltageMax)){c.voltageMin=value;Serial.println("OK");return true;}
@@ -312,7 +328,7 @@ bool command(String line){
       if(op=="EXPECT"&&number(arg,value)&&value>=0&&value<=10){c.profileAuto=false;invalidateProfile(c);c.expected=value;Serial.println("OK; manual expected watts");return true;}
     }
   }
-  Serial.println("Rejected. Commands: READ, SCAN, LOAD n ON/OFF, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, CURRENT n A, EXPECT n W, PROFILE n AUTO/MANUAL, POWER n W, VMIN n V, VMAX n V, BUDGET W, BUDGETAUTO W, AUTO, MANUAL, STOP");
+  Serial.println("Rejected. Commands: READ, SCAN, LOAD n ON/OFF, CLEAR n, LOCK n ON/OFF, PRIORITY n 1..3, PRIORITIES a b c, CURRENT n A, EXPECT n W, PROFILE n AUTO/MANUAL, POWER n W, VMIN n V, VMAX n V, BUDGET W, BUDGETAUTO W, AUTO, MANUAL, STOP");
   return false;
 }
 void setup(){
@@ -332,7 +348,7 @@ void setup(){
     WiFi.mode(WIFI_AP);apMode=WiFi.softAP("SEMS-Prototype",SEMS_AP_PASSWORD);
     if(apMode){server.begin();serverStarted=true;Serial.print("http://");Serial.print(WiFi.softAPIP());Serial.println("/api/telemetry");}
   }
-  Serial.println("SEMS v0.12 ready; all MOSFETs OFF. Supply must qualify; explicit LOAD ON required. READ for telemetry.");
+  Serial.println("SEMS v0.13 ready; all MOSFETs OFF. Supply must qualify; explicit LOAD ON required. READ for telemetry.");
 }
 void loop(){
   static String buffer;static bool overflow=false;

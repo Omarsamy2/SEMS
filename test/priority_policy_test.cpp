@@ -1,6 +1,7 @@
 #include "../embedded/SEMS_3_LOAD_V0_5/priority_policy.h"
 #include <cassert>
 int main(){
+ int ranks[3]={1,2,3};assert(swapRank(ranks,0,2));assert(ranks[0]==2&&ranks[1]==1&&ranks[2]==3);assert(swapRank(ranks,2,1));assert(ranks[0]==2&&ranks[1]==3&&ranks[2]==1);assert(!swapRank(ranks,0,4));assert(!validRanks(1,1,3));assert(validRanks(3,1,2));
  PriorityLoad p[3]={{1,true,false,false,.30f,.36f},{2,true,false,false,.26f,.32f},{3,true,false,false,.26f,.32f}};
  assert(lowestRunning(p,3)==2);
  p[2].locked=true;assert(lowestRunning(p,3)==1);

@@ -33,3 +33,14 @@ inline int replacementVictim(const PriorityLoad *loads,int count,int higher,floa
   if(remaining>budget-.10f)return -1;
   return lowestRunning(loads,count,higher);
 }
+
+inline bool validRanks(int a,int b,int c){
+  return a>=1&&a<=3&&b>=1&&b<=3&&c>=1&&c<=3&&a!=b&&a!=c&&b!=c;
+}
+inline bool swapRank(int (&ranks)[3],int index,int target){
+  if(index<0||index>=3||target<1||target>3||!validRanks(ranks[0],ranks[1],ranks[2]))return false;
+  for(int i=0;i<3;i++)if(ranks[i]==target){
+    const int old=ranks[index];ranks[index]=target;ranks[i]=old;return true;
+  }
+  return false;
+}

@@ -14,7 +14,7 @@ export function validateConfig(c,source='simulation') {
      !Array.isArray(c.loads)||c.loads.length!==3) return false;
   try {const u=new URL(c.socketUrl);if(!['ws:','wss:','http:'].includes(u.protocol)||u.username||u.password)return false;} catch{return false;}
   const ids=new Set(c.loads.map(l=>l?.id));
-  return ids.size===3 && [1,2,3].every(id=>ids.has(id)) && c.loads.every(l=>
+  return new Set(c.loads.map(l=>l?.priority)).size===3 && ids.size===3 && [1,2,3].every(id=>ids.has(id)) && c.loads.every(l=>
     typeof l.name==='string'&&l.name.trim().length>0&&l.name.length<=60 &&
     Number.isInteger(l.priority)&&l.priority>=1&&l.priority<=3 &&
     bounded(l.ratedWatts,0,source==='hardware'?10:1000)&&(source==='hardware'?bounded(l.maxCurrent,.01,5):CURRENT_LIMITS.includes(l.maxCurrent))&&

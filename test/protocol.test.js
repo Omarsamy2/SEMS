@@ -68,3 +68,17 @@ test('atomic automatic budget command uses existing watt bounds',()=>{
  for(const c of ['BUDGETAUTO 0','BUDGETAUTO 0.09','BUDGETAUTO 10.01','BUDGETAUTO 1\\nLOAD 1 ON'])assert.equal(validControllerCommand(c),false,c);
 });
 test('budget shedding countdown is carried to the dashboard',()=>{const p=packet();Object.assign(p,{budget_state:'over_budget',next_shed_channel:3,overload_remaining_ms:1800});const n=normalizeTelemetry(p);assert.equal(n.nextShedChannel,3);assert.equal(n.overloadRemaining,1800);});
+
+import { normalizePriorities,swapPriority,priorityCommand } from '../src/services/priorities.js';
+test('priority selection swaps occupied ranks without changing channel properties',()=>{
+ const loads=defaultConfig('hardware').loads;
+ const swapped=swapPriority(loads,1,2);assert.deepEqual(swapped.map(l=>l.priority),[2,1,3]);assert.equal(swapped[0].maxCurrent,loads[0].maxCurrent);
+ assert.deepEqual(swapPriority(swapped,3,1).map(l=>l.priority),[2,3,1]);assert.equal(priorityCommand(swapped),'PRIORITIES 2 1 3');
+});
+test('legacy duplicate ranks normalized, new duplicates rejected',()=>{
+ const c=defaultConfig('hardware');c.loads[1].priority=1;assert.equal(validateConfig(c,'hardware'),false);c.loads=normalizePriorities(c.loads);assert.equal(validateConfig(c,'hardware'),true);
+});
+test('atomic priority command rejects duplicate or out-of-range ranks',()=>{
+ for(const c of ['PRIORITIES 2 1 3','PRIORITIES 3 2 1'])assert.equal(validControllerCommand(c),true);
+ for(const c of ['PRIORITIES 1 1 3','PRIORITIES 4 2 1','PRIORITIES 1 2 3\nLOAD 1 ON'])assert.equal(validControllerCommand(c),false);
+});

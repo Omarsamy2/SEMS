@@ -20,6 +20,8 @@ int main(){
  assert(!correctedThreshold(.26f,1.30f,5,0,.25f));
  assert(!correctedThreshold(.10f,.50f,.09f,0,.25f));
  assert(!correctedThreshold(.10f,.50f,.15f,.40f,.25f));
+ assert(validWindow(480,1080));assert(!validWindow(480,480));assert(!validWindow(1440,0));
+ assert(inDailyWindow(480,480,1080));assert(!inDailyWindow(1080,480,1080));assert(inDailyWindow(1380,1320,360));assert(inDailyWindow(120,1320,360));assert(!inDailyWindow(720,1320,360));assert(!inDailyWindow(-1,1320,360));
  assert(canRestore(.03f,.05f,.10f));assert(!canRestore(.07f,.04f,.10f));
  PriorityLoad q[3]={{2,true,false,false,.05f,.06f},{1,false,false,true,0,.06f},{3,false,false,false,0,0}};
  assert(replacementVictim(q,3,1,.05f,.10f)==0);

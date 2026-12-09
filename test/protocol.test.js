@@ -89,3 +89,13 @@ test('saved and live priorities compare by channel, not array order',()=>{
  assert.equal(samePriorityOrder(a,swapPriority(a,1,2)),false);
  assert.equal(samePriorityOrder(a,a.slice(0,2)),false);
 });
+
+test('clock and daily schedule command validation',()=>{
+ assert.equal(validControllerCommand('CLOCK 1800000000'),true);
+ assert.equal(validControllerCommand('CLOCK 1000000000'),false);
+ assert.equal(validControllerCommand('SCHEDULE 1 1 1320 360'),true);
+ assert.equal(validControllerCommand('SCHEDULE 1 1 480 480'),false);
+ assert.equal(validControllerCommand('SCHEDULE 4 1 480 600'),false);
+ assert.equal(validControllerCommand('RANKWINDOW 1 480 1080 3 1 2'),true);
+ assert.equal(validControllerCommand('RANKWINDOW 1 480 1080 1 1 2'),false);
+});

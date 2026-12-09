@@ -62,3 +62,9 @@ test('power interlock telemetry and manual restart are distinct from faults and 
   p.supply_ready=true;p.supply_state='ready';assert.ok(normalizeTelemetry(p).loads.every(l=>l.manualRestart&&!l.enabled));
   assert.equal(normalizeTelemetry(packet()).supplyReady,null);
 });
+
+test('atomic automatic budget command uses existing watt bounds',()=>{
+ for(const c of ['BUDGETAUTO 0.4','BUDGETAUTO 0.7','BUDGETAUTO 10'])assert.equal(validControllerCommand(c),true,c);
+ for(const c of ['BUDGETAUTO 0','BUDGETAUTO 0.09','BUDGETAUTO 10.01','BUDGETAUTO 1\\nLOAD 1 ON'])assert.equal(validControllerCommand(c),false,c);
+});
+test('budget shedding countdown is carried to the dashboard',()=>{const p=packet();Object.assign(p,{budget_state:'over_budget',next_shed_channel:3,overload_remaining_ms:1800});const n=normalizeTelemetry(p);assert.equal(n.nextShedChannel,3);assert.equal(n.overloadRemaining,1800);});
